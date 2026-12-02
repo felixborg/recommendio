@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLATFORMS, ADDON, DEFAULT_REGIONS, REGION_NAMES } from './config.mjs';
 import { Ratings, SORTS, sortMetas, ratingLine } from './ratings.mjs';
+import { renderPosters, STYLES } from './posters.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.resolve(ROOT, process.env.OUT_DIR || 'dist');
@@ -25,7 +26,7 @@ const REGIONS = (process.env.REGIONS || process.env.REGION || DEFAULT_REGIONS.jo
 const DEFAULT = REGIONS.includes('US') ? 'US' : REGIONS[0];
 const KEY = process.env.TMDB_API_KEY;
 const TMDB = process.env.TMDB_BASE || 'https://api.themoviedb.org/3';
-const IMG = 'https://image.tmdb.org/t/p';
+const IMG = process.env.TMDB_IMG_BASE || 'https://image.tmdb.org/t/p';
 const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://felixborg.github.io/recommendio').replace(/\/$/, '');
 const PREV_URL = (process.env.PREV_URL || PUBLIC_URL).replace(/\/$/, '');
 const SITE = path.join(ROOT, 'site');
@@ -169,6 +170,7 @@ function toMeta(type, r, imdb, genres) {
     type,
     name,
     poster: r.poster_path ? `${IMG}/w342${r.poster_path}` : `https://images.metahub.space/poster/medium/${imdb}/img`,
+    posterSrc: r.poster_path ? `${IMG}/w500${r.poster_path}` : undefined,
     posterShape: 'poster',
     background: r.backdrop_path ? `${IMG}/w1280${r.backdrop_path}` : `https://images.metahub.space/background/medium/${imdb}/img`,
     logo: `https://images.metahub.space/logo/medium/${imdb}/img`,
@@ -243,14 +245,14 @@ async function buildRegion(REGION, genres, trendingCache) {
   const jobs = [];
   for (const type of ['movie', 'series']) {
     jobs.push({
-      id: `rio-trending-${type}`, type, name: '🔥 Trending Today',
+      id: `rio-trending-${type}`, type, name: '🔥 Trending Today', style: 'trending',
       build: () => (trendingCache[type] ??= buildTrending(type, genres[type])),
     });
   }
   for (const pl of platforms) {
     for (const type of ['movie', 'series']) {
       jobs.push({
-        id: `rio-${pl.key}-top-${type}`, type,
+        id: `rio-${pl.key}-top-${type}`, type, style: STYLES[pl.key] ? pl.key : 'trending',
         name: `${pl.name} · Top 10 ${type === 'movie' ? 'Movies' : 'Series'}`,
         build: () => buildTop10(type, pl, genres[type]),
       });
@@ -275,7 +277,7 @@ async function buildRegion(REGION, genres, trendingCache) {
     } else {
       status.push({ id: job.id, ok: true, count: metas.length });
     }
-    catalogs.push({ id: job.id, type: job.type, name: job.name, metas });
+    catalogs.push({ id: job.id, type: job.type, name: job.name, style: job.style, metas });
   }
   const failed = status.filter((s) => !s.ok).length;
   if (!catalogs.length) throw new Error(`${REGION}: no catalogs could be built`);
@@ -315,10 +317,29 @@ function regionManifest(REGION, sort, catalogs) {
   };
 }
 
+// Rank is the Top 10 position (popularity order), whatever the sort.
+const posterRel = (c, m, i) => `p/${c.style}/${m.id}-${i + 1}.jpg`;
+const posterUrl = (c, m, i) => `${PUBLIC_URL}/${posterRel(c, m, i)}`;
+const posterSource = (m) => m.posterSrc
+  || (m.poster && !m.poster.startsWith(PUBLIC_URL) ? m.poster : `https://images.metahub.space/poster/medium/${m.id}/img`);
+
+async function fetchBuffer(url) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      if (attempt === 3) throw e;
+      await sleep(500 * attempt);
+    }
+  }
+}
+
 async function writeVariant(dir, REGION, sort, catalogs, ratings) {
   const cache = { cacheMaxAge: 3600, staleRevalidate: 14400, staleError: 604800 };
   for (const c of catalogs) {
-    const decorated = c.metas.map((m) => decorate(m, ratings.get(m.id)));
+    const decorated = c.metas.map((m, i) => ({ ...decorate(m, ratings.get(m.id)), poster: posterUrl(c, m, i) }));
     const base = path.join(dir, 'catalog', c.type);
     await writeJSON(path.join(base, `${c.id}.json`), { metas: sortMetas(decorated, sort, ratings), ...cache });
     for (const s of SORTS) {
@@ -376,13 +397,25 @@ async function main() {
   const def = ok.find((r) => r.region === DEFAULT) || ok[0];
   await writeVariant(OUT, def.region, 'popular', def.catalogs, ratings);
 
+  // Platform-styled posters, one per (platform, title, rank).
+  const posterJobs = new Map();
+  for (const r of ok) for (const c of r.catalogs) c.metas.forEach((m, i) => {
+    const rel = posterRel(c, m, i);
+    if (!posterJobs.has(rel)) posterJobs.set(rel, {
+      file: path.join(OUT, rel), src: posterSource(m), style: c.style, rank: i + 1,
+      kind: c.type === 'movie' ? 'MOVIES' : 'SERIES',
+    });
+  });
+  const posterStats = await renderPosters([...posterJobs.values()], fetchBuffer);
+  console.log(`Posters: ${posterStats.ok} made, ${posterStats.failed} failed`);
+
   await writeJSON(path.join(OUT, 'regions.json'), {
     default: def.region,
     regions: ok.map((r) => ({ code: r.region, name: REGION_NAMES[r.region] || r.region })),
     sorts: SORTS,
   });
   await writeJSON(path.join(OUT, 'status.json'), {
-    updated: new Date().toISOString(), tmdbCalls: calls, ratings: ratings.stats,
+    updated: new Date().toISOString(), tmdbCalls: calls, ratings: ratings.stats, posters: posterStats,
     mdblist: !!process.env.MDBLIST_API_KEY,
     regions: results.map((r) => ({ region: r.region, error: r.error, catalogs: r.status })),
   });

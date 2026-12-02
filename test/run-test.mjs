@@ -63,6 +63,10 @@ const server = http.createServer(async (req, res) => {
       ] };
     }));
   }
+  if (u.pathname.startsWith('/img/')) {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    res.writeHead(200, { 'content-type': 'image/png' }); return res.end(png);
+  }
   if ((m = u.pathname.match(/^\/cinemeta\/meta\/(movie|series)\/(tt\d+)\.json$/))) {
     return send(200, { meta: { imdbRating: '6.6' } });
   }
@@ -101,7 +105,7 @@ function build(extraEnv = {}) {
     const p = spawn(process.execPath, [path.join(repoCopy, 'scripts/build.mjs')], {
       env: {
         ...process.env, TMDB_API_KEY: 'testkey', TMDB_BASE: `${host}/tmdb`, MDBLIST_BASE: `${host}/mdb`,
-        CINEMETA_BASE: `${host}/cinemeta`, PREV_URL: `${host}/prev`, REGIONS: 'US,SE',
+        CINEMETA_BASE: `${host}/cinemeta`, TMDB_IMG_BASE: `${host}/img`, PUBLIC_URL: 'https://example.test/rio', PREV_URL: `${host}/prev`, REGIONS: 'US,SE',
         HTTPS_PROXY: '', https_proxy: '', HTTP_PROXY: '', http_proxy: '', ...extraEnv,
       },
       stdio: ['ignore', 'ignore', 'inherit'],
@@ -158,7 +162,15 @@ assert.ok(pop.metas.every((m) => m.id !== 'tt1008001'), 'titles without IMDb id 
 assert.ok(mdbCalls.length >= 1 && mdbCalls.length <= 4, `MDBList batched (${mdbCalls.length} calls)`);
 const status = await read('status.json');
 assert.ok(status.ratings.cinemeta > 0 && status.ratings.mdblist > 0);
-console.log('Run 1 OK: rows, sorting, dropdowns, ratings');
+// Platform-styled posters: rank = Top 10 position, same in every sort order
+const popNf = await read(`SE/${nf}.json`);
+popNf.metas.forEach((m, i) => assert.equal(m.poster, `https://example.test/rio/p/netflix/${m.id}-${i + 1}.jpg`));
+const imdbRanks = new Map(popNf.metas.map((m) => [m.id, m.poster]));
+for (const m of byImdb.metas) assert.equal(m.poster, imdbRanks.get(m.id), 'poster keeps its Top 10 rank when re-sorted');
+for (const m of popNf.metas) assert.ok(await exists(`p/netflix/${m.id}-${popNf.metas.indexOf(m) + 1}.jpg`));
+assert.match((await read('SE/catalog/series/rio-trending-series.json')).metas[0].poster, /\/p\/trending\/tt\d+-1\.jpg$/);
+assert.ok(status.posters.ok > 0 && status.posters.failed === 0);
+console.log('Run 1 OK: rows, sorting, dropdowns, ratings, posters');
 
 // ---------- Run 2: Hulu fails; yesterday's rows come from the live site ----------
 prevDir = path.join(work, 'prev');

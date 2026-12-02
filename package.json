@@ -4,9 +4,14 @@
   "private": true,
   "description": "Stremio addon with daily Top 10 and Recommended rows per streaming platform",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node test/run-test.mjs"
+  },
+  "dependencies": {
+    "sharp": "^0.34.5"
   }
 }
