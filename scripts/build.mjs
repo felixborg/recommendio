@@ -161,7 +161,7 @@ async function toMetas(type, results, limit, genres, exclude = new Set()) {
   const seen = new Set();
   const picked = [];
   for (const r of results) {
-    if (picked.length >= limit * 1.5) break;
+    if (picked.length >= limit * 1.5 + exclude.size) break;
     if (!r.poster_path) continue;
     picked.push(r);
   }
@@ -176,12 +176,24 @@ async function toMetas(type, results, limit, genres, exclude = new Set()) {
   return metas;
 }
 
+const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+
 async function buildTop10(type, platform, genres) {
-  const results = await discover(type, discoverParams(type, platform, {
-    sort_by: 'popularity.desc',
-    'vote_count.gte': type === 'movie' ? 20 : 10,
-  }), 2);
-  return toMetas(type, results, 10, genres);
+  // Favour what's new on the platform right now: series with episodes aired in
+  // the last 90 days, movies released in the last 18 months. Top up with
+  // plain popularity if a small platform has fewer than 10 fresh titles.
+  const fresh = type === 'movie'
+    ? { 'primary_release_date.gte': daysAgo(548), 'primary_release_date.lte': daysAgo(0) }
+    : { 'air_date.gte': daysAgo(90), 'air_date.lte': daysAgo(-7) };
+  const base = { sort_by: 'popularity.desc', 'vote_count.gte': type === 'movie' ? 20 : 5 };
+  const recent = await discover(type, discoverParams(type, platform, { ...base, ...fresh }), 1);
+  let metas = await toMetas(type, recent, 10, genres);
+  if (metas.length < 10) {
+    const any = await discover(type, discoverParams(type, platform, base), 2);
+    const more = await toMetas(type, any, 10 - metas.length, genres, new Set(metas.map((m) => m.id)));
+    metas = metas.concat(more);
+  }
+  return metas;
 }
 
 async function buildRecommended(type, platform, genres, top10Ids) {
