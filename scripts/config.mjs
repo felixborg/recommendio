@@ -22,7 +22,7 @@ export const ADDON = {
   id: 'community.recommendio',
   version: '1.0.0',
   name: 'Recommendio',
-  description: 'Daily Top 10 and Recommended movies and series for every big streaming platform.',
+  description: 'Daily Top 10 movies and series for every big streaming platform, with IMDb and Rotten Tomatoes scores.',
   resources: ['catalog'],
   types: ['movie', 'series'],
   idPrefixes: ['tt'],

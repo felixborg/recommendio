@@ -1,6 +1,6 @@
 # Recommendio
 
-A Stremio addon that puts **Top 10** and **Recommended** rows for every big streaming service (Netflix, Prime Video, Disney+, HBO Max, Apple TV+, Hulu, Paramount+, Peacock, plus SkyShowtime, Viaplay, SVT Play and others where available) on Stremio's home screen and Discover page. Rows follow the country you pick and refresh every day.
+A Stremio addon that puts daily **Top 10** rows for every big streaming service (Netflix, Prime Video, Disney+, HBO Max, Apple TV+, Hulu, Paramount+, Peacock, plus SkyShowtime, Viaplay, SVT Play and others where available) on Stremio's home screen and Discover page. Rows follow the country you pick and refresh every day.
 
 **Install page:** https://felixborg.github.io/recommendio/
 
@@ -9,20 +9,23 @@ A Stremio addon that puts **Top 10** and **Recommended** rows for every big stre
 - `scripts/build.mjs` runs daily in GitHub Actions (`.github/workflows/daily.yml`, 04:00 UTC).
 - It asks [TMDB](https://www.themoviedb.org/) which titles are on each platform in each country (TMDB's watch-provider data comes from JustWatch):
   - **Top 10**: the 10 most popular titles on that platform today.
-  - **Recommended**: well-reviewed titles on that platform that people are watching now, excluding today's Top 10 (up to 40).
   - **Trending Today**: TMDB's daily trending movies and series across all platforms.
 - Every title is mapped to its IMDb id, so Stremio shows full details from Cinemeta and your stream addons work as usual.
-- Output is a static addon in `docs/`, served by GitHub Pages:
-  - `docs/<COUNTRY>/manifest.json` and `docs/<COUNTRY>/catalog/<type>/<id>.json`
-  - `docs/manifest.json` is the US version.
-- If a row fails to refresh, yesterday's version is kept. If a whole country fails, its previous files stay online.
+- Scores come from [MDBList](https://mdblist.com/) (IMDb, Rotten Tomatoes critics, Rotten Tomatoes audience), fetched in batches of 200 and cached for 5 days in `data/ratings.json`. Without an MDBList key, IMDb ratings come from Cinemeta.
+- Sort orders: Popular (Top 10 rank), IMDb rating, RT critics, RT audience, and a Combined score (the average of IMDb x10 and both RT scores, nudged toward 60 when a title has fewer than three scores).
+- Output is a static addon built into `dist/` and deployed to GitHub Pages by the workflow:
+  - `/<COUNTRY>/manifest.json` (Popular order) and `/<COUNTRY>/<sort>/manifest.json` (`imdb`, `rt-critics`, `rt-audience`, `combined`)
+  - every row also has a Discover dropdown: `/catalog/<type>/<id>/genre=<option>.json`
+  - `/manifest.json` is the US Popular version.
+- If a row fails to refresh, yesterday's version is read back from the live site.
 
 ## Setup (one time)
 
 1. Get a free TMDB API key: https://www.themoviedb.org/settings/api
 2. Add it in this repo: Settings → Secrets and variables → Actions → New repository secret, name `TMDB_API_KEY`.
-3. Settings → Pages → Source "Deploy from a branch", branch `main`, folder `/docs`.
-4. Actions → Refresh catalogs → Run workflow.
+3. Optional but recommended: a free MDBList key (mdblist.com → Preferences) as secret `MDBLIST_API_KEY`, for Rotten Tomatoes scores.
+4. Settings → Pages → Source "GitHub Actions".
+5. Actions → Refresh catalogs → Run workflow.
 
 Optional: set a repository variable `REGIONS` (e.g. `SE,US,GB`) to build only those countries.
 

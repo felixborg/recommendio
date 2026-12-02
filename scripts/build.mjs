@@ -1,21 +1,25 @@
 #!/usr/bin/env node
-// Builds a static Stremio addon (manifest + catalog JSON files) into ./docs.
-// Runs daily from GitHub Actions; GitHub Pages serves ./docs over HTTPS.
+// Builds a static Stremio addon (manifests + catalog JSON files) into ./dist.
+// Runs daily from GitHub Actions, which deploys ./dist to GitHub Pages.
 //
 // Env:
 //   TMDB_API_KEY   (required) TMDB v3 API key or v4 read access token
 //   REGIONS        comma-separated countries to build (default: list in config.mjs)
-//   OUT_DIR        output folder (default docs)
+//   MDBLIST_API_KEY  (optional) MDBList key for IMDb + Rotten Tomatoes scores
+//   OUT_DIR        output folder (default dist)
+//   PREV_URL       where yesterday's files are read from for fallbacks (default PUBLIC_URL)
 //   TMDB_BASE      API base (tests point this at a local mock)
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLATFORMS, ADDON, DEFAULT_REGIONS, REGION_NAMES } from './config.mjs';
+import { Ratings, SORTS, sortMetas, ratingLine } from './ratings.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = path.resolve(ROOT, process.env.OUT_DIR || 'docs');
+const OUT = path.resolve(ROOT, process.env.OUT_DIR || 'dist');
 const CACHE_FILE = path.join(ROOT, 'data', 'imdb-map.json');
+const RATINGS_FILE = path.join(ROOT, 'data', 'ratings.json');
 const REGIONS = (process.env.REGIONS || process.env.REGION || DEFAULT_REGIONS.join(','))
   .split(',').map((r) => r.trim().toUpperCase()).filter(Boolean);
 const DEFAULT = REGIONS.includes('US') ? 'US' : REGIONS[0];
@@ -23,6 +27,8 @@ const KEY = process.env.TMDB_API_KEY;
 const TMDB = process.env.TMDB_BASE || 'https://api.themoviedb.org/3';
 const IMG = 'https://image.tmdb.org/t/p';
 const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://felixborg.github.io/recommendio').replace(/\/$/, '');
+const PREV_URL = (process.env.PREV_URL || PUBLIC_URL).replace(/\/$/, '');
+const SITE = path.join(ROOT, 'site');
 
 if (!KEY) {
   console.error('TMDB_API_KEY is not set. Add it as a repository secret.');
@@ -50,6 +56,20 @@ async function tmdb(p, params = {}) {
     } catch (e) {
       if (e.fatal || attempt === 4) throw e;
       await sleep(500 * 2 ** attempt);
+    }
+  }
+}
+
+async function fetchJson(url, opts = {}) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url, { ...opts, headers: { accept: 'application/json', ...(opts.headers || {}) } });
+      if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { fatal: true });
+      return await res.json();
+    } catch (e) {
+      if (e.fatal || attempt === 3) throw e;
+      await sleep(1000 * 2 ** attempt);
     }
   }
 }
@@ -198,113 +218,117 @@ async function buildTop10(type, platform, genres) {
   return metas;
 }
 
-async function buildRecommended(type, platform, genres, top10Ids) {
-  // Well-reviewed titles that people are watching now, minus today's top 10.
-  const results = await discover(type, discoverParams(type, platform, {
-    sort_by: 'popularity.desc',
-    'vote_average.gte': type === 'movie' ? 7.0 : 7.5,
-    'vote_count.gte': type === 'movie' ? 300 : 150,
-  }), 3);
-  return toMetas(type, results, 40, genres, top10Ids);
-}
-
 async function buildTrending(type, genres) {
   const r = await tmdb(`/trending/${KIND[type]}/day`, { language: 'en-US' });
   return toMetas(type, r.results || [], 20, genres);
 }
 
 // ---------- Output ----------
-async function readPrev(file) {
-  try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return null; }
-}
-
 async function writeJSON(file, obj) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, JSON.stringify(obj));
 }
 
+// Yesterday's version of a catalog, read from the live site.
+async function readPrev(region, type, id) {
+  try {
+    const r = await fetchJson(`${PREV_URL}/${region}/catalog/${type}/${id}.json`);
+    return Array.isArray(r?.metas) && r.metas.length ? r.metas : null;
+  } catch { return null; }
+}
+
 async function buildRegion(REGION, genres, trendingCache) {
   console.log(`\n== ${REGION} ==`);
-  const OUT_R = path.join(OUT, REGION);
   const platforms = await resolveProviders(REGION);
-  const jobs = []; // { id, type, name, build }
-
+  const jobs = [];
   for (const type of ['movie', 'series']) {
     jobs.push({
-      id: `rio-trending-${type}`, type,
-      name: `🔥 Trending Today`,
+      id: `rio-trending-${type}`, type, name: '🔥 Trending Today',
       build: () => (trendingCache[type] ??= buildTrending(type, genres[type])),
     });
   }
   for (const pl of platforms) {
     for (const type of ['movie', 'series']) {
-      const label = type === 'movie' ? 'Movies' : 'Series';
-      const top = { id: `rio-${pl.key}-top-${type}`, type, name: `${pl.name} · Top 10 ${label}` };
-      const rec = { id: `rio-${pl.key}-rec-${type}`, type, name: `${pl.name} · Recommended ${label}` };
-      top.build = () => buildTop10(type, pl, genres[type]);
-      rec.build = async () => {
-        const t = top.result || [];
-        return buildRecommended(type, pl, genres[type], new Set(t.map((m) => m.id)));
-      };
-      jobs.push(top, rec);
+      jobs.push({
+        id: `rio-${pl.key}-top-${type}`, type,
+        name: `${pl.name} · Top 10 ${type === 'movie' ? 'Movies' : 'Series'}`,
+        build: () => buildTop10(type, pl, genres[type]),
+      });
     }
   }
 
   const catalogs = [];
   const status = [];
   for (const job of jobs) {
-    const file = path.join(OUT_R, 'catalog', job.type, `${job.id}.json`);
     let metas = null;
     try {
       metas = await job.build();
     } catch (e) {
       console.warn(`! ${job.name} (${job.type}) failed: ${e.message}`);
     }
-    if (!metas || metas.length === 0) {
-      const prev = await readPrev(file);
-      if (prev?.metas?.length) {
-        console.warn(`  keeping yesterday's ${job.id}`);
-        metas = prev.metas;
-        status.push({ id: job.id, ok: false, kept: true });
-      } else {
-        status.push({ id: job.id, ok: false, kept: false });
-        continue; // nothing to show: leave catalog out of manifest
-      }
+    if (!metas?.length) {
+      const prev = await readPrev(REGION, job.type, job.id);
+      status.push({ id: job.id, ok: false, kept: !!prev });
+      if (!prev) continue; // nothing to show: leave the row out
+      console.warn(`  keeping yesterday's ${job.id}`);
+      metas = prev;
     } else {
       status.push({ id: job.id, ok: true, count: metas.length });
     }
-    job.result = metas;
-    await writeJSON(file, { metas, cacheMaxAge: 3600, staleRevalidate: 14400, staleError: 604800 });
-    catalogs.push({ type: job.type, id: job.id, name: job.name });
+    catalogs.push({ id: job.id, type: job.type, name: job.name, metas });
   }
-
   const failed = status.filter((s) => !s.ok).length;
-  if (catalogs.length === 0) throw new Error(`${REGION}: no catalogs could be built`);
+  if (!catalogs.length) throw new Error(`${REGION}: no catalogs could be built`);
   if (failed > jobs.length / 2) throw new Error(`${REGION}: ${failed}/${jobs.length} catalogs failed`);
-
-  const manifest = regionManifest(REGION, catalogs);
-  await writeJSON(path.join(OUT_R, 'manifest.json'), manifest);
-  await writeConfigureRedirect(path.join(OUT_R, 'configure'), REGION);
-  console.log(`${REGION}: ${catalogs.length} catalogs, ${failed} fell back`);
-  return { region: REGION, manifest, status };
+  console.log(`${REGION}: ${catalogs.length} rows, ${failed} fell back`);
+  return { region: REGION, catalogs, status };
 }
 
-function regionManifest(REGION, catalogs) {
-  const name = REGION_NAMES[REGION] || REGION;
+const RATING_LINE = /^(⭐|🍅|🍿)[^\n]*\n\n?/u;
+
+function decorate(meta, r) {
+  const line = ratingLine(r);
+  const plot = (meta.description || '').replace(RATING_LINE, '');
   return {
-    ...ADDON,
-    name: `${ADDON.name} (${name})`,
-    logo: `${PUBLIC_URL}/logo.png`,
-    background: `${PUBLIC_URL}/background.png`,
-    description: `${ADDON.description} Streaming availability for ${name}. Updated ${new Date().toISOString().slice(0, 10)}.`,
-    catalogs,
+    ...meta,
+    imdbRating: r?.imdb ? r.imdb.toFixed(1) : undefined,
+    description: line ? `${line}\n\n${plot}`.trim() : plot || undefined,
   };
 }
 
-async function writeConfigureRedirect(dir, REGION) {
-  await fs.mkdir(dir, { recursive: true });
-  const to = `${PUBLIC_URL}/?region=${REGION}`;
-  await fs.writeFile(path.join(dir, 'index.html'),
+function regionManifest(REGION, sort, catalogs) {
+  const name = REGION_NAMES[REGION] || REGION;
+  const sortLabel = SORTS.find((s) => s.key === sort).label;
+  const options = SORTS.map((s) => s.label);
+  return {
+    ...ADDON,
+    name: ADDON.name,
+    logo: `${PUBLIC_URL}/logo.png`,
+    background: `${PUBLIC_URL}/background.png`,
+    description: `${ADDON.description} Country: ${name}. Rows sorted by: ${sortLabel}. Updated ${new Date().toISOString().slice(0, 10)}.`,
+    catalogs: catalogs.map((c) => ({
+      type: c.type, id: c.id, name: c.name,
+      // Shown as a dropdown on Discover; the home row uses the default order.
+      extra: [{ name: 'genre', options, isRequired: false }],
+      extraSupported: ['genre'],
+    })),
+  };
+}
+
+async function writeVariant(dir, REGION, sort, catalogs, ratings) {
+  const cache = { cacheMaxAge: 3600, staleRevalidate: 14400, staleError: 604800 };
+  for (const c of catalogs) {
+    const decorated = c.metas.map((m) => decorate(m, ratings.get(m.id)));
+    const base = path.join(dir, 'catalog', c.type);
+    await writeJSON(path.join(base, `${c.id}.json`), { metas: sortMetas(decorated, sort, ratings), ...cache });
+    for (const s of SORTS) {
+      await writeJSON(path.join(base, c.id, `genre=${s.label}.json`), { metas: sortMetas(decorated, s.key, ratings), ...cache });
+    }
+  }
+  await writeJSON(path.join(dir, 'manifest.json'), regionManifest(REGION, sort, catalogs));
+  const to = `${PUBLIC_URL}/?region=${REGION}&sort=${sort}`;
+  await fs.mkdir(path.join(dir, 'configure'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'configure', 'index.html'),
     `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${to}"><a href="${to}">Configure Recommendio</a>`);
 }
 
@@ -324,39 +348,42 @@ async function main() {
     try {
       results.push(await buildRegion(region, genres, trendingCache));
     } catch (e) {
-      // Leave that region's files from the last good run in place.
-      console.warn(`! ${e.message}; keeping previous files for ${region}`);
+      console.warn(`! ${e.message}; region skipped`);
       results.push({ region, error: e.message });
     }
   }
   const ok = results.filter((r) => !r.error);
-  if (ok.length === 0) throw new Error('Every region failed; not publishing');
+  if (!ok.length) throw new Error('Every region failed; not publishing');
 
-  // Root manifest = default region, so the plain URL works too.
-  const def = ok.find((r) => r.region === DEFAULT);
-  if (def) {
-    const rootCatalogs = def.manifest.catalogs;
-    for (const c of rootCatalogs) {
-      const src = path.join(OUT, DEFAULT, 'catalog', c.type, `${c.id}.json`);
-      const dst = path.join(OUT, 'catalog', c.type, `${c.id}.json`);
-      await fs.mkdir(path.dirname(dst), { recursive: true });
-      await fs.copyFile(src, dst);
+  // Ratings for every title shown anywhere.
+  const ratings = new Ratings(RATINGS_FILE, { mdbKey: process.env.MDBLIST_API_KEY, fetchJson });
+  await ratings.load();
+  const items = new Map();
+  for (const r of ok) for (const c of r.catalogs) for (const m of c.metas) items.set(m.id, { id: m.id, type: m.type });
+  await ratings.fill([...items.values()]);
+  await ratings.save();
+  console.log('Ratings:', JSON.stringify(ratings.stats));
+
+  // Static site files, then one folder per country and sort order.
+  await fs.rm(OUT, { recursive: true, force: true });
+  await fs.cp(SITE, OUT, { recursive: true });
+  for (const r of ok) {
+    for (const s of SORTS) {
+      const dir = s.key === 'popular' ? path.join(OUT, r.region) : path.join(OUT, r.region, s.key);
+      await writeVariant(dir, r.region, s.key, r.catalogs, ratings);
     }
-    await writeJSON(path.join(OUT, 'manifest.json'), def.manifest);
-    await writeConfigureRedirect(path.join(OUT, 'configure'), DEFAULT);
   }
+  const def = ok.find((r) => r.region === DEFAULT) || ok[0];
+  await writeVariant(OUT, def.region, 'popular', def.catalogs, ratings);
 
-  // Regions that currently have a manifest (built now or kept from before).
-  const available = [];
-  for (const r of REGIONS) {
-    try { await fs.access(path.join(OUT, r, 'manifest.json')); available.push(r); } catch {}
-  }
   await writeJSON(path.join(OUT, 'regions.json'), {
-    default: DEFAULT,
-    regions: available.map((code) => ({ code, name: REGION_NAMES[code] || code })),
+    default: def.region,
+    regions: ok.map((r) => ({ code: r.region, name: REGION_NAMES[r.region] || r.region })),
+    sorts: SORTS,
   });
   await writeJSON(path.join(OUT, 'status.json'), {
-    updated: new Date().toISOString(), tmdbCalls: calls,
+    updated: new Date().toISOString(), tmdbCalls: calls, ratings: ratings.stats,
+    mdblist: !!process.env.MDBLIST_API_KEY,
     regions: results.map((r) => ({ region: r.region, error: r.error, catalogs: r.status })),
   });
   await fs.mkdir(path.dirname(CACHE_FILE), { recursive: true });
