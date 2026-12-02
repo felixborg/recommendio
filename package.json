@@ -1,0 +1,12 @@
+{
+  "name": "recommendio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stremio addon with daily Top 10 and Recommended rows per streaming platform",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node test/run-test.mjs"
+  }
+}

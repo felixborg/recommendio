@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recommendio · Stremio addon</title>
+<link rel="icon" href="logo.png">
+<style>
+  :root { --bg:#0f0d1a; --card:#1b1830; --line:#2c2850; --text:#f2f0ff; --muted:#a9a4c9; --accent:#7b5bf5; --accent2:#a68bff; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; color:var(--text);
+         background: radial-gradient(1200px 600px at 20% -10%, #2a1f5c 0%, transparent 60%), var(--bg); }
+  main { max-width:640px; margin:0 auto; padding:48px 20px 64px; }
+  header { display:flex; gap:16px; align-items:center; margin-bottom:28px; }
+  header img { width:64px; height:64px; border-radius:16px; }
+  h1 { font-size:28px; margin:0; }
+  .sub { color:var(--muted); margin:2px 0 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px; margin-bottom:18px; }
+  label { display:block; font-weight:600; margin-bottom:8px; }
+  select { width:100%; padding:12px; font-size:16px; border-radius:10px; border:1px solid var(--line); background:#120f24; color:var(--text); }
+  .btns { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }
+  a.btn, button.btn { flex:1 1 180px; text-align:center; padding:13px 16px; border-radius:10px; font-weight:600; font-size:16px; text-decoration:none; cursor:pointer; border:0; }
+  .primary { background:var(--accent); color:#fff; }
+  .primary:hover { background:var(--accent2); }
+  .ghost { background:transparent; color:var(--text); border:1px solid var(--line) !important; }
+  code { display:block; margin-top:14px; padding:12px; border-radius:10px; background:#120f24; color:var(--accent2); word-break:break-all; font-size:14px; }
+  ol { padding-left:20px; margin:8px 0 0; color:var(--muted); }
+  ol b { color:var(--text); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
+  .chip { padding:4px 10px; border-radius:999px; background:#120f24; border:1px solid var(--line); font-size:14px; color:var(--muted); }
+  small { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="logo.png" alt="">
+    <div>
+      <h1>Recommendio</h1>
+      <p class="sub">Daily Top 10 and Recommended rows for every big streaming service, right on your Stremio home screen.</p>
+    </div>
+  </header>
+
+  <div class="card">
+    <label for="region">Your country</label>
+    <select id="region"></select>
+    <small>Rows only show services and titles available in this country.</small>
+    <div class="btns">
+      <a class="btn primary" id="install" href="#">Install in Stremio app</a>
+      <a class="btn ghost" id="web" href="#" target="_blank" rel="noopener">Install on Stremio Web</a>
+      <button class="btn ghost" id="copy" type="button">Copy manifest URL</button>
+    </div>
+    <code id="url"></code>
+  </div>
+
+  <div class="card">
+    <label>Services in your rows</label>
+    <div class="chips" id="services"><span class="chip">Loading…</span></div>
+  </div>
+
+  <div class="card">
+    <label>Install on a TV</label>
+    <ol>
+      <li>On a phone or computer, sign in to the <b>same Stremio account</b> as the TV.</li>
+      <li>Pick your country above and press <b>Install on Stremio Web</b> (or <b>Install in Stremio app</b>), then confirm <b>Install</b>.</li>
+      <li>Restart Stremio on the TV. The new rows appear on the home screen and under <b>Discover</b>.</li>
+    </ol>
+    <small>Or in Stremio: Addons → search bar → paste the manifest URL. To change country later, open Addons → Recommendio → Configure.</small>
+  </div>
+
+  <p><small>Lists refresh every day. Data from <a href="https://www.themoviedb.org/" style="color:var(--accent2)">TMDB</a> and JustWatch watch-provider data. This product uses the TMDB API but is not endorsed or certified by TMDB. <a id="status" href="status.json" style="color:var(--accent2)">Last update</a></small></p>
+</main>
+<script>
+  const base = location.href.replace(/[?#].*$/, '').replace(/index\.html$/, '').replace(/\/$/, '');
+  const sel = document.getElementById('region');
+  const params = new URLSearchParams(location.search);
+  const FALLBACK = { default: 'US', regions: [{ code: 'US', name: 'United States' }, { code: 'SE', name: 'Sweden' }] };
+
+  function update() {
+    const code = sel.value;
+    const url = `${base}/${code}/manifest.json`;
+    document.getElementById('url').textContent = url;
+    document.getElementById('install').href = url.replace(/^https?:\/\//, 'stremio://');
+    document.getElementById('web').href = `https://web.stremio.com/#/addons?addon=${encodeURIComponent(url)}`;
+    const box = document.getElementById('services');
+    fetch(url).then((r) => r.json()).then((m) => {
+      const names = [...new Set(m.catalogs.map((c) => c.name.split(' · ')[0]).filter((n) => !n.includes('Trending')))];
+      box.innerHTML = names.map((n) => `<span class="chip">${n}</span>`).join('') || '<span class="chip">None yet</span>';
+    }).catch(() => { box.innerHTML = '<span class="chip">Not built yet</span>'; });
+  }
+
+  fetch('regions.json').then((r) => r.json()).catch(() => FALLBACK).then((data) => {
+    const regions = [...data.regions];
+    // Keep Sweden and the US at the top, then alphabetical.
+    const rank = (c) => ({ SE: 0, US: 1 }[c] ?? 2);
+    regions.sort((a, b) => rank(a.code) - rank(b.code) || a.name.localeCompare(b.name));
+    sel.innerHTML = regions.map((r) => `<option value="${r.code}">${r.name}</option>`).join('');
+    const want = (params.get('region') || localStorage.rioRegion || data.default || 'US').toUpperCase();
+    if (regions.some((r) => r.code === want)) sel.value = want;
+    update();
+  });
+  sel.addEventListener('change', () => { localStorage.rioRegion = sel.value; update(); });
+  document.getElementById('copy').addEventListener('click', async () => {
+    await navigator.clipboard.writeText(document.getElementById('url').textContent);
+    document.getElementById('copy').textContent = 'Copied';
+    setTimeout(() => (document.getElementById('copy').textContent = 'Copy manifest URL'), 1500);
+  });
+  fetch('status.json').then((r) => r.json()).then((s) => {
+    document.getElementById('status').textContent = `Last update: ${new Date(s.updated).toLocaleString()}`;
+  }).catch(() => {});
+</script>
+</body>
+</html>

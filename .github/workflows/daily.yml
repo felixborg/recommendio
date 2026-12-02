@@ -1,0 +1,40 @@
+name: Refresh catalogs
+
+on:
+  schedule:
+    - cron: '0 4 * * *'   # every day 04:00 UTC (05:00 in Sweden)
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/**', '.github/workflows/daily.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build catalogs
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          PUBLIC_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+          REGIONS: ${{ vars.REGIONS }}
+        run: node scripts/build.mjs
+      - name: Publish
+        run: |
+          git config user.name "recommendio-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs data
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "Daily catalog refresh $(date -u +%F)"
+          git push
