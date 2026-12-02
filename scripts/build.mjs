@@ -125,6 +125,8 @@ function discoverParams(type, platform, extra) {
     with_watch_monetization_types: 'flatrate|free|ads',
     include_adult: 'false',
     language: 'en-US',
+    // Series: leave out Kids, News, Soap and Talk, which crowd out the hits.
+    ...(type === 'series' ? { without_genres: '10762|10763|10766|10767' } : {}),
     ...extra,
   };
 }
