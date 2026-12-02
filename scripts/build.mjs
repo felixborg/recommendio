@@ -326,7 +326,7 @@ async function writeVariant(dir, REGION, sort, catalogs, ratings) {
     }
   }
   await writeJSON(path.join(dir, 'manifest.json'), regionManifest(REGION, sort, catalogs));
-  const to = `${PUBLIC_URL}/?region=${REGION}&sort=${sort}`;
+  const to = `${PUBLIC_URL}/configure.html?region=${REGION}&sort=${sort}`;
   await fs.mkdir(path.join(dir, 'configure'), { recursive: true });
   await fs.writeFile(path.join(dir, 'configure', 'index.html'),
     `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${to}"><a href="${to}">Configure Recommendio</a>`);

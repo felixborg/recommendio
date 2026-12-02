@@ -45,15 +45,7 @@
     <label for="region">Your country</label>
     <select id="region"></select>
     <small>Rows only show services and titles available in this country.</small>
-    <label for="sort" style="margin-top:18px">Sort rows by</label>
-    <select id="sort">
-      <option value="popular">Popular today (Top 10 rank)</option>
-      <option value="imdb">IMDb rating, high to low</option>
-      <option value="rt-critics">Rotten Tomatoes critics score</option>
-      <option value="rt-audience">Rotten Tomatoes audience score</option>
-      <option value="combined">Combined score (IMDb + both RT scores)</option>
-    </select>
-    <small>This sets the order on your Home screen. On Discover you can switch between all of them from the dropdown.</small>
+
     <div class="btns">
       <a class="btn primary" id="install" href="#">Install in Stremio app</a>
       <a class="btn ghost" id="web" href="#" target="_blank" rel="noopener">Install on Stremio Web</a>
@@ -74,7 +66,7 @@
       <li>Pick your country above and press <b>Install on Stremio Web</b> (or <b>Install in Stremio app</b>), then confirm <b>Install</b>.</li>
       <li>Restart Stremio on the TV. The new rows appear on the home screen and under <b>Discover</b>.</li>
     </ol>
-    <small>Or in Stremio: Addons → search bar → paste the manifest URL. To change country or sorting later, open Addons → Recommendio → Configure and install again; the new settings replace the old ones.</small>
+    <small>Or in Stremio: Addons → search bar → paste the manifest URL. To change how all rows are sorted, open Addons → Recommendio → ⚙ Configure in Stremio.</small>
   </div>
 
   <p><small>Lists refresh every day. Data from <a href="https://www.themoviedb.org/" style="color:var(--accent2)">TMDB</a> (with JustWatch watch-provider data); scores via <a href="https://mdblist.com/" style="color:var(--accent2)">MDBList</a>. This product uses the TMDB API but is not endorsed or certified by TMDB. <a id="status" href="status.json" style="color:var(--accent2)">Last update</a></small></p>
@@ -85,11 +77,9 @@
   const params = new URLSearchParams(location.search);
   const FALLBACK = { default: 'US', regions: [{ code: 'US', name: 'United States' }, { code: 'SE', name: 'Sweden' }] };
 
-  const sortSel = document.getElementById('sort');
   function update() {
     const code = sel.value;
-    const sort = sortSel.value;
-    const url = `${base}/${code}/${sort === 'popular' ? '' : sort + '/'}manifest.json`;
+    const url = `${base}/${code}/manifest.json`;
     document.getElementById('url').textContent = url;
     document.getElementById('install').href = url.replace(/^https?:\/\//, 'stremio://');
     document.getElementById('web').href = `https://web.stremio.com/#/addons?addon=${encodeURIComponent(url)}`;
@@ -110,10 +100,7 @@
     if (regions.some((r) => r.code === want)) sel.value = want;
     update();
   });
-  const wantSort = params.get('sort') || localStorage.rioSort;
-  if (wantSort && [...sortSel.options].some((o) => o.value === wantSort)) sortSel.value = wantSort;
   sel.addEventListener('change', () => { localStorage.rioRegion = sel.value; update(); });
-  sortSel.addEventListener('change', () => { localStorage.rioSort = sortSel.value; update(); });
   document.getElementById('copy').addEventListener('click', async () => {
     await navigator.clipboard.writeText(document.getElementById('url').textContent);
     document.getElementById('copy').textContent = 'Copied';

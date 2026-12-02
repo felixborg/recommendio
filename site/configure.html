@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recommendio · Sort rows</title>
+<link rel="icon" href="logo.png">
+<style>
+  :root { --bg:#0f0d1a; --card:#1b1830; --line:#2c2850; --text:#f2f0ff; --muted:#a9a4c9; --accent:#7b5bf5; --accent2:#a68bff; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; font:18px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; color:var(--text);
+         background: radial-gradient(1200px 600px at 20% -10%, #2a1f5c 0%, transparent 60%), var(--bg); }
+  .card { width:min(520px, 92vw); background:var(--card); border:1px solid var(--line); border-radius:18px; padding:28px; }
+  h1 { font-size:24px; margin:0 0 4px; display:flex; gap:12px; align-items:center; }
+  h1 img { width:40px; height:40px; border-radius:10px; }
+  p { color:var(--muted); margin:0 0 20px; font-size:15px; }
+  select { width:100%; padding:14px; font-size:18px; border-radius:12px; border:1px solid var(--line); background:#120f24; color:var(--text); }
+  .btns { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }
+  a.btn { flex:1 1 200px; text-align:center; padding:14px; border-radius:12px; font-weight:600; text-decoration:none; }
+  .primary { background:var(--accent); color:#fff; } .primary:hover, .primary:focus { background:var(--accent2); }
+  .ghost { color:var(--text); border:1px solid var(--line); }
+  small { display:block; margin-top:16px; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1><img src="logo.png" alt="">Sort all rows</h1>
+  <p id="country">Recommendio</p>
+  <select id="sort" autofocus>
+    <option value="popular">Popular today (Top 10 rank)</option>
+    <option value="imdb">IMDb rating, high to low</option>
+    <option value="rt-critics">Rotten Tomatoes critics score</option>
+    <option value="rt-audience">Rotten Tomatoes audience score</option>
+    <option value="combined">Combined score (IMDb + both RT scores)</option>
+  </select>
+  <div class="btns">
+    <a class="btn primary" id="apply" href="#">Apply in Stremio app</a>
+    <a class="btn ghost" id="web" href="#">Apply on Stremio Web</a>
+  </div>
+  <small>Stremio asks you to confirm; the new order replaces the old one on every device signed in to your account. To change country, use the <a id="home" href="./" style="color:var(--accent2)">install page</a>.</small>
+</div>
+<script>
+  const base = location.href.replace(/[?#].*$/, '').replace(/\/[^/]*$/, '');
+  const q = new URLSearchParams(location.search);
+  const region = (q.get('region') || localStorage.rioRegion || 'US').toUpperCase().replace(/[^A-Z]/g, '');
+  const sel = document.getElementById('sort');
+  const want = q.get('sort');
+  if (want && [...sel.options].some((o) => o.value === want)) sel.value = want;
+  document.getElementById('home').href = `./?region=${region}`;
+  fetch('regions.json').then((r) => r.json()).then((d) => {
+    const r = d.regions.find((x) => x.code === region);
+    document.getElementById('country').textContent = `Country: ${r ? r.name : region}`;
+  }).catch(() => {});
+  function update() {
+    const s = sel.value;
+    const url = `${base}/${region}/${s === 'popular' ? '' : s + '/'}manifest.json`;
+    document.getElementById('apply').href = url.replace(/^https?:\/\//, 'stremio://');
+    document.getElementById('web').href = `https://web.stremio.com/#/addons?addon=${encodeURIComponent(url)}`;
+  }
+  sel.addEventListener('change', update);
+  update();
+</script>
+</body>
+</html>
