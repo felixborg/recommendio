@@ -27,33 +27,29 @@ export const STYLES = {
 
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-export function overlaySvg(style, rank, kindLabel) {
+export function overlaySvg(style, rank) {
   const s = STYLES[style] || STYLES.trending;
   const num = String(rank);
-  const size = num.length > 1 ? 128 : 150;
-  const label = style === 'trending' ? `TRENDING · #${num}` : `${s.label} · TOP 10`;
-  const labelW = Math.min(W - 20, Math.round(label.length * 9.6 + 24));
+  const label = s.label;
+  const labelW = Math.round(label.length * 10.4 + 24);
+  const font = 'DejaVu Sans, Liberation Sans, Arial, sans-serif';
+  // Small, quiet cues: platform tag top-left, rank badge top-right,
+  // thin colour strip along the bottom. The poster art stays clear.
   return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
   <defs>
-    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#000" stop-opacity="0"/>
-      <stop offset="1" stop-color="#000" stop-opacity="0.88"/>
-    </linearGradient>
     <linearGradient id="pill" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="${s.bg}"/><stop offset="1" stop-color="${s.bg2}"/>
     </linearGradient>
     <linearGradient id="top" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#000" stop-opacity="0.55"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+      <stop offset="0" stop-color="#000" stop-opacity="0.45"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect x="0" y="0" width="${W}" height="70" fill="url(#top)"/>
-  <rect x="0" y="${H - 170}" width="${W}" height="170" fill="url(#fade)"/>
-  <rect x="2" y="2" width="${W - 4}" height="${H - 4}" fill="none" stroke="${s.frame}" stroke-width="4"/>
-  <rect x="0" y="${H - 6}" width="${W}" height="6" fill="url(#pill)"/>
-  <rect x="10" y="10" rx="5" ry="5" width="${labelW}" height="28" fill="url(#pill)"/>
-  <text x="21" y="29.5" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif" font-weight="700" font-size="13.5" letter-spacing="0.6" fill="${s.fg}">${esc(label)}</text>
-  <text x="6" y="${H - 14}" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif" font-weight="900" font-size="${size}" letter-spacing="-6"
-        fill="#0b0b0b" fill-opacity="0.92" stroke="${s.stroke}" stroke-width="7" paint-order="stroke" stroke-linejoin="round">${num}</text>
+  <rect x="0" y="0" width="${W}" height="60" fill="url(#top)"/>
+  <rect x="0" y="${H - 5}" width="${W}" height="5" fill="url(#pill)"/>
+  <rect x="10" y="10" rx="5" ry="5" width="${labelW}" height="26" fill="url(#pill)"/>
+  <text x="21" y="28.5" font-family="${font}" font-weight="700" font-size="13" letter-spacing="0.6" fill="${s.fg}">${esc(label)}</text>
+  <rect x="${W - 46}" y="10" rx="6" ry="6" width="36" height="36" fill="#000" fill-opacity="0.72" stroke="${s.stroke}" stroke-width="2"/>
+  <text x="${W - 28}" y="35" text-anchor="middle" font-family="${font}" font-weight="700" font-size="${num.length > 1 ? 16 : 19}" fill="#fff">${num}</text>
 </svg>`);
 }
 
@@ -77,7 +73,7 @@ export async function renderPosters(jobs, fetchBuffer, concurrency = 8) {
           srcCache.set(j.src, buf);
         }
         const out = await sharp(buf).resize(W, H, { fit: 'cover' })
-          .composite([{ input: overlaySvg(j.style, j.rank, j.kind), top: 0, left: 0 }])
+          .composite([{ input: overlaySvg(j.style, j.rank), top: 0, left: 0 }])
           .jpeg({ quality: 80, mozjpeg: true }).toBuffer();
         await fs.mkdir(path.dirname(j.file), { recursive: true });
         await fs.writeFile(j.file, out);
