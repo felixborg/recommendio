@@ -6,7 +6,8 @@
 // bookmarklet on https://felixborg.github.io/recommendio/home-layout.html
 //
 // What it does, on your Stremio account (so every device gets it):
-//  - moves Recommendio to the top of the addon list
+//  - moves Recommendio to the top of the addon list and refreshes its stored
+//    definition (Stremio otherwise keeps the one from install time)
 //  - hides other addons' Home rows. Catalogs that support search stay
 //    searchable; catalogs needed for Discover/Calendar (required filters) stay.
 //  - saves a backup of the previous setup in this browser first
@@ -65,6 +66,11 @@
     }).filter(Boolean);
   }
   const [rio] = addons.splice(idx, 1);
+  // Refresh Recommendio's stored definition so new rows/dropdowns show up.
+  try {
+    const live = await fetch(rio.transportUrl, { cache: 'no-store' }).then((r) => r.json());
+    if (live?.id === RIO) { rio.manifest = live; log.push('Recommendio: refreshed to the latest version'); }
+  } catch {}
   addons.unshift(rio);
 
   const set = await api('AddonCollectionSet', { addons });
