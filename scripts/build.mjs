@@ -9,18 +9,21 @@
 //   OUT_DIR        output folder (default dist)
 //   PREV_URL       where yesterday's files are read from for fallbacks (default PUBLIC_URL)
 //   TMDB_BASE      API base (tests point this at a local mock)
+//   STREAM_CHECK   'off' to skip the has-streams filter (STREAM_CHECK_BASE: addon to ask)
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLATFORMS, ADDON, DEFAULT_REGIONS, REGION_NAMES } from './config.mjs';
-import { Ratings, SORTS, sortMetas, ratingLine } from './ratings.mjs';
+import { Ratings, ratingLine } from './ratings.mjs';
+import { StreamCheck } from './streams.mjs';
 import { renderPosters, STYLES } from './posters.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.resolve(ROOT, process.env.OUT_DIR || 'dist');
 const CACHE_FILE = path.join(ROOT, 'data', 'imdb-map.json');
 const RATINGS_FILE = path.join(ROOT, 'data', 'ratings.json');
+const STREAMS_FILE = path.join(ROOT, 'data', 'streams.json');
 const REGIONS = (process.env.REGIONS || process.env.REGION || DEFAULT_REGIONS.join(','))
   .split(',').map((r) => r.trim().toUpperCase()).filter(Boolean);
 const DEFAULT = REGIONS.includes('US') ? 'US' : REGIONS[0];
@@ -137,32 +140,39 @@ async function resolveProviders(REGION) {
 // ---------- Catalog building ----------
 const KIND = { movie: 'movie', series: 'tv' };
 const year = (d) => (d ? d.slice(0, 4) : undefined);
+const today = () => new Date().toISOString().slice(0, 10);
+const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
 
-function discoverParams(type, platform, extra) {
-  const REGION = platform.region;
+// "Has an audience": enough TMDB votes. Applied to every row.
+const MIN_VOTES = { movie: 50, series: 25 };
+const SKIP_SERIES_GENRES = [10762, 10763, 10766, 10767]; // Kids, News, Soap, Talk
+const TRENDING_SIZE = 200;
+const PAGE_SIZE = 50;
+export const PERIODS = ['Today', 'This week', 'This month', 'This year', 'Last year'];
+const DEFAULT_PERIOD = 'This week';
+
+const streams = new StreamCheck(STREAMS_FILE);
+
+function baseParams(type, extra) {
   return {
-    watch_region: REGION,
-    with_watch_providers: platform.providerIds.join('|'),
-    with_watch_monetization_types: 'flatrate|free|ads',
     include_adult: 'false',
     language: 'en-US',
+    'vote_count.gte': MIN_VOTES[type],
     // Series: leave out Kids, News, Soap and Talk, which crowd out the hits.
     ...(type === 'series' ? { without_genres: '10762|10763|10766|10767' } : {}),
     ...extra,
   };
 }
 
-async function discover(type, params, pages) {
-  const out = [];
-  for (let page = 1; page <= pages; page++) {
-    const r = await tmdb(`/discover/${KIND[type]}`, { ...params, page });
-    out.push(...(r.results || []));
-    if (page >= (r.total_pages || 1)) break;
-  }
-  return out;
+function providerParams(region, providerIds) {
+  return {
+    watch_region: region,
+    with_watch_providers: providerIds.join('|'),
+    with_watch_monetization_types: 'flatrate|free|ads',
+  };
 }
 
-function toMeta(type, r, imdb, genres) {
+function toMeta(type, r, imdb, genres, service) {
   const name = r.title || r.name;
   const date = r.release_date || r.first_air_date;
   return {
@@ -177,52 +187,115 @@ function toMeta(type, r, imdb, genres) {
     description: r.overview || undefined,
     releaseInfo: year(date),
     genres: (r.genre_ids || []).map((g) => genres[g]).filter(Boolean),
-    imdbRating: r.vote_average ? r.vote_average.toFixed(1) : undefined,
+    service,
   };
 }
 
-async function toMetas(type, results, limit, genres, exclude = new Set()) {
-  const seen = new Set();
-  const picked = [];
-  for (const r of results) {
-    if (picked.length >= limit * 1.5 + exclude.size) break;
-    if (!r.poster_path) continue;
-    picked.push(r);
-  }
-  const ids = await pool(picked, 6, (r) => imdbId(KIND[type], r.id));
+// Walk candidate pages and keep titles that have a poster, an IMDb id, an
+// audience and streams, until `limit` are kept.
+// nextPage(n) -> array of TMDB results (empty when exhausted)
+// accept(r) -> false | { service } (optional extra check, e.g. availability)
+async function collect(type, nextPage, limit, genres, { exclude = new Set(), accept, maxPages = 15 } = {}) {
   const metas = [];
-  picked.forEach((r, i) => {
-    const imdb = ids[i];
-    if (!imdb || seen.has(imdb) || exclude.has(imdb) || metas.length >= limit) return;
-    seen.add(imdb);
-    metas.push(toMeta(type, r, imdb, genres));
-  });
+  const seen = new Set(exclude);
+  for (let page = 1; page <= maxPages && metas.length < limit; page++) {
+    const results = (await nextPage(page)) || [];
+    if (!results.length) break;
+    const cands = results.filter((r) => r.poster_path && (r.vote_count ?? 0) >= MIN_VOTES[type]
+      && !(type === 'series' && (r.genre_ids || []).some((g) => SKIP_SERIES_GENRES.includes(g))));
+    const checked = await pool(cands, 6, async (r) => {
+      const imdb = await imdbId(KIND[type], r.id);
+      if (!imdb || seen.has(imdb)) return null;
+      const extra = accept ? await accept(r) : {};
+      if (!extra) return null;
+      if (!(await streams.has(imdb, type))) return null;
+      return { r, imdb, extra };
+    });
+    for (const c of checked) {
+      if (!c || seen.has(c.imdb) || metas.length >= limit) continue;
+      seen.add(c.imdb);
+      metas.push(toMeta(type, c.r, c.imdb, genres, c.extra.service));
+    }
+  }
   return metas;
 }
-
-const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
 
 async function buildTop10(type, platform, genres) {
   // Favour what's new on the platform right now: series with episodes aired in
   // the last 90 days, movies released in the last 18 months. Top up with
   // plain popularity if a small platform has fewer than 10 fresh titles.
   const fresh = type === 'movie'
-    ? { 'primary_release_date.gte': daysAgo(548), 'primary_release_date.lte': daysAgo(0) }
+    ? { 'primary_release_date.gte': daysAgo(548), 'primary_release_date.lte': today() }
     : { 'air_date.gte': daysAgo(90), 'air_date.lte': daysAgo(-7) };
-  const base = { sort_by: 'popularity.desc', 'vote_count.gte': type === 'movie' ? 20 : 5 };
-  const recent = await discover(type, discoverParams(type, platform, { ...base, ...fresh }), 1);
-  let metas = await toMetas(type, recent, 10, genres);
+  const prov = providerParams(platform.region, platform.providerIds);
+  const disc = (extra) => (page) => tmdb(`/discover/${KIND[type]}`, baseParams(type, { ...prov, sort_by: 'popularity.desc', ...extra, page })).then((r) => r.results);
+  let metas = await collect(type, disc(fresh), 10, genres, { maxPages: 2 });
   if (metas.length < 10) {
-    const any = await discover(type, discoverParams(type, platform, base), 2);
-    const more = await toMetas(type, any, 10 - metas.length, genres, new Set(metas.map((m) => m.id)));
-    metas = metas.concat(more);
+    metas = metas.concat(await collect(type, disc({}), 10 - metas.length, genres, { exclude: new Set(metas.map((m) => m.id)), maxPages: 3 }));
   }
   return metas;
 }
 
-async function buildTrending(type, genres) {
-  const r = await tmdb(`/trending/${KIND[type]}/day`, { language: 'en-US' });
-  return toMetas(type, r.results || [], 20, genres);
+// Date window for the "popular releases in a period" lists.
+function periodWindow(type, period) {
+  const y = new Date().getUTCFullYear();
+  const [from, to] = {
+    'This month': [daysAgo(30), today()],
+    'This year': [`${y}-01-01`, today()],
+    'Last year': [`${y - 1}-01-01`, `${y - 1}-12-31`],
+  }[period];
+  return type === 'movie'
+    ? { 'primary_release_date.gte': from, 'primary_release_date.lte': to }
+    : { 'first_air_date.gte': from, 'first_air_date.lte': to };
+}
+
+// Candidate pages for a period. Today / This week use TMDB's trending lists;
+// longer periods use the most popular releases of that period.
+function periodSource(type, period, prov) {
+  if (period === 'Today' || period === 'This week') {
+    const win = period === 'Today' ? 'day' : 'week';
+    return (page) => tmdb(`/trending/${KIND[type]}/${win}`, { language: 'en-US', page }).then((r) => r.results);
+  }
+  return (page) => tmdb(`/discover/${KIND[type]}`, baseParams(type, {
+    ...(prov || {}), ...periodWindow(type, period), sort_by: 'popularity.desc', page,
+  })).then((r) => r.results);
+}
+
+// Which streaming services carry a title, per country (one call covers all
+// countries; cached for the run).
+const providerCache = new Map();
+async function servicesFor(kind, id) {
+  const k = `${kind}:${id}`;
+  if (!providerCache.has(k)) {
+    providerCache.set(k, tmdb(`/${kind}/${id}/watch/providers`).then((r) => r.results || {}).catch(() => ({})));
+  }
+  return providerCache.get(k);
+}
+
+async function buildTrendingWorld(type, genres) {
+  const variants = {};
+  for (const period of PERIODS) {
+    variants[period] = await collect(type, periodSource(type, period), TRENDING_SIZE, genres, { maxPages: 20 });
+  }
+  return variants;
+}
+
+async function buildTrendingLocal(type, region, platforms, genres) {
+  const ourIds = new Map();
+  for (const pl of platforms) for (const id of pl.providerIds) ourIds.set(id, pl.name);
+  const accept = async (r) => {
+    const res = (await servicesFor(KIND[type], r.id))[region];
+    const offers = [...(res?.flatrate || []), ...(res?.free || []), ...(res?.ads || [])];
+    if (!offers.length) return false;
+    const ours = offers.find((o) => ourIds.has(o.provider_id));
+    return { service: ours ? ourIds.get(ours.provider_id) : offers[0].provider_name };
+  };
+  const prov = providerParams(region, [...ourIds.keys()]);
+  const variants = {};
+  for (const period of PERIODS) {
+    variants[period] = await collect(type, periodSource(type, period, prov), TRENDING_SIZE, genres, { accept, maxPages: 25 });
+  }
+  return variants;
 }
 
 // ---------- Output ----------
@@ -239,22 +312,31 @@ async function readPrev(region, type, id) {
   } catch { return null; }
 }
 
-async function buildRegion(REGION, genres, trendingCache) {
+const LABEL = { movie: 'Movies', series: 'Series' };
+
+async function buildRegion(REGION, genres, worldCache) {
   console.log(`\n== ${REGION} ==`);
   const platforms = await resolveProviders(REGION);
+  const country = REGION_NAMES[REGION] || REGION;
   const jobs = [];
   for (const type of ['movie', 'series']) {
     jobs.push({
-      id: `rio-trending-${type}`, type, name: '🔥 Trending Today', style: 'trending',
-      build: () => (trendingCache[type] ??= buildTrending(type, genres[type])),
+      id: `rio-trending-${type}`, type, name: `🔥 Trending Worldwide · ${LABEL[type]}`, kind: 'trending',
+      build: () => (worldCache[type] ??= buildTrendingWorld(type, genres[type])),
+    });
+  }
+  for (const type of ['movie', 'series']) {
+    jobs.push({
+      id: `rio-local-trending-${type}`, type, name: `🔥 Trending in ${country} · ${LABEL[type]}`, kind: 'trending',
+      build: () => buildTrendingLocal(type, REGION, platforms, genres[type]),
     });
   }
   for (const pl of platforms) {
     for (const type of ['movie', 'series']) {
       jobs.push({
-        id: `rio-${pl.key}-top-${type}`, type, style: STYLES[pl.key] ? pl.key : 'trending',
-        name: `${pl.name} · Top 10 ${type === 'movie' ? 'Movies' : 'Series'}`,
-        build: () => buildTop10(type, pl, genres[type]),
+        id: `rio-${pl.key}-top-${type}`, type, style: STYLES[pl.key] ? pl.key : 'trending', kind: 'top10',
+        name: `${pl.name} · Top 10 ${LABEL[type]}`,
+        build: async () => ({ [DEFAULT_PERIOD]: await buildTop10(type, pl, genres[type]) }),
       });
     }
   }
@@ -262,22 +344,22 @@ async function buildRegion(REGION, genres, trendingCache) {
   const catalogs = [];
   const status = [];
   for (const job of jobs) {
-    let metas = null;
+    let variants = null;
     try {
-      metas = await job.build();
+      variants = await job.build();
     } catch (e) {
-      console.warn(`! ${job.name} (${job.type}) failed: ${e.message}`);
+      console.warn(`! ${job.name} failed: ${e.message}`);
     }
-    if (!metas?.length) {
+    if (!variants?.[DEFAULT_PERIOD]?.length) {
       const prev = await readPrev(REGION, job.type, job.id);
       status.push({ id: job.id, ok: false, kept: !!prev });
       if (!prev) continue; // nothing to show: leave the row out
       console.warn(`  keeping yesterday's ${job.id}`);
-      metas = prev;
+      variants = { ...(variants || {}), [DEFAULT_PERIOD]: prev };
     } else {
-      status.push({ id: job.id, ok: true, count: metas.length });
+      status.push({ id: job.id, ok: true, counts: Object.fromEntries(Object.entries(variants).map(([k, v]) => [k, v.length])) });
     }
-    catalogs.push({ id: job.id, type: job.type, name: job.name, style: job.style, metas });
+    catalogs.push({ id: job.id, type: job.type, name: job.name, style: job.style, kind: job.kind, variants });
   }
   const failed = status.filter((s) => !s.ok).length;
   if (!catalogs.length) throw new Error(`${REGION}: no catalogs could be built`);
@@ -286,38 +368,44 @@ async function buildRegion(REGION, genres, trendingCache) {
   return { region: REGION, catalogs, status };
 }
 
-const RATING_LINE = /^(⭐|🍅|🍿)[^\n]*\n\n?/u;
+const INFO_LINE = /^(📺|⭐|🍅|🍿)[^\n]*\n\n?/u;
 
 function decorate(meta, r) {
+  const parts = [];
+  if (meta.service) parts.push(`📺 ${meta.service}`);
   const line = ratingLine(r);
-  const plot = (meta.description || '').replace(RATING_LINE, '');
+  if (line) parts.push(line);
+  const plot = (meta.description || '').replace(INFO_LINE, '');
+  const { service, posterSrc, ...rest } = meta;
   return {
-    ...meta,
+    ...rest,
     imdbRating: r?.imdb ? r.imdb.toFixed(1) : undefined,
-    description: line ? `${line}\n\n${plot}`.trim() : plot || undefined,
+    description: parts.length ? `${parts.join('  ·  ')}\n\n${plot}`.trim() : plot || undefined,
   };
 }
 
-function regionManifest(REGION, sort, catalogs) {
+function regionManifest(REGION, catalogs) {
   const name = REGION_NAMES[REGION] || REGION;
-  const sortLabel = SORTS.find((s) => s.key === sort).label;
-  const options = SORTS.map((s) => s.label);
   return {
     ...ADDON,
-    name: ADDON.name,
     logo: `${PUBLIC_URL}/logo.png`,
     background: `${PUBLIC_URL}/background.png`,
-    description: `${ADDON.description} Country: ${name}. Rows sorted by: ${sortLabel}. Updated ${new Date().toISOString().slice(0, 10)}.`,
-    catalogs: catalogs.map((c) => ({
-      type: c.type, id: c.id, name: c.name,
-      // Shown as a dropdown on Discover; the home row uses the default order.
-      extra: [{ name: 'genre', options, isRequired: false }],
-      extraSupported: ['genre'],
-    })),
+    description: `${ADDON.description} Country: ${name}. Updated ${today()}.`,
+    catalogs: catalogs.map((c) => (c.kind === 'trending'
+      ? {
+        type: c.type, id: c.id, name: c.name,
+        // Discover shows this as a dropdown; Home uses "This week".
+        extra: [
+          { name: 'genre', options: PERIODS.filter((p) => c.variants[p]?.length), isRequired: false },
+          { name: 'skip', isRequired: false },
+        ],
+        extraSupported: ['genre', 'skip'],
+      }
+      : { type: c.type, id: c.id, name: c.name })),
   };
 }
 
-// Rank is the Top 10 position (popularity order), whatever the sort.
+// Rank is the Top 10 position.
 const posterRel = (c, m, i) => `p/${c.style}/${m.id}-${i + 1}.jpg`;
 const posterUrl = (c, m, i) => `${PUBLIC_URL}/${posterRel(c, m, i)}`;
 const posterSource = (m) => m.posterSrc
@@ -336,25 +424,46 @@ async function fetchBuffer(url) {
   }
 }
 
-async function writeVariant(dir, REGION, sort, catalogs, ratings) {
-  const cache = { cacheMaxAge: 3600, staleRevalidate: 14400, staleError: 604800 };
+const CACHE_HDR = { cacheMaxAge: 3600, staleRevalidate: 14400, staleError: 604800 };
+
+async function writeRegion(dir, REGION, catalogs, ratings) {
   for (const c of catalogs) {
-    const decorated = c.metas.map((m, i) => ({ ...decorate(m, ratings.get(m.id)), poster: posterUrl(c, m, i) }));
     const base = path.join(dir, 'catalog', c.type);
-    await writeJSON(path.join(base, `${c.id}.json`), { metas: sortMetas(decorated, sort, ratings), ...cache });
-    for (const s of SORTS) {
-      await writeJSON(path.join(base, c.id, `genre=${s.label}.json`), { metas: sortMetas(decorated, s.key, ratings), ...cache });
+    if (c.kind === 'top10') {
+      const metas = c.variants[DEFAULT_PERIOD].map((m, i) => ({ ...decorate(m, ratings.get(m.id)), poster: posterUrl(c, m, i) }));
+      await writeJSON(path.join(base, `${c.id}.json`), { metas, ...CACHE_HDR });
+      continue;
+    }
+    // Trending: pages of 50 for scrolling, one set per period.
+    // Stremio asks for  <id>.json, <id>/skip=50.json, <id>/genre=Today.json,
+    // <id>/genre=Today&skip=50.json ...
+    for (const period of PERIODS) {
+      const all = (c.variants[period] || []).map((m) => decorate(m, ratings.get(m.id)));
+      if (!all.length) continue;
+      for (let skip = 0; skip < Math.max(all.length, 1); skip += PAGE_SIZE) {
+        const page = { metas: all.slice(skip, skip + PAGE_SIZE), ...CACHE_HDR };
+        const files = [`genre=${period}${skip ? `&skip=${skip}` : ''}.json`];
+        if (period === DEFAULT_PERIOD) files.push(skip ? `skip=${skip}.json` : null);
+        for (const f of files) {
+          await writeJSON(f ? path.join(base, c.id, f) : path.join(base, `${c.id}.json`), page);
+        }
+      }
+      // Past the end: empty page so scrolling stops cleanly.
+      const end = Math.ceil(all.length / PAGE_SIZE) * PAGE_SIZE;
+      await writeJSON(path.join(base, c.id, `genre=${period}&skip=${end}.json`), { metas: [], ...CACHE_HDR });
+      if (period === DEFAULT_PERIOD) await writeJSON(path.join(base, c.id, `skip=${end}.json`), { metas: [], ...CACHE_HDR });
     }
   }
-  await writeJSON(path.join(dir, 'manifest.json'), regionManifest(REGION, sort, catalogs));
-  const to = `${PUBLIC_URL}/configure.html?region=${REGION}&sort=${sort}`;
+  await writeJSON(path.join(dir, 'manifest.json'), regionManifest(REGION, catalogs));
+  const to = `${PUBLIC_URL}/?region=${REGION}`;
   await fs.mkdir(path.join(dir, 'configure'), { recursive: true });
   await fs.writeFile(path.join(dir, 'configure', 'index.html'),
-    `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${to}"><a href="${to}">Configure Recommendio</a>`);
+    `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${to}"><a href="${to}">Recommendio settings</a>`);
 }
 
 async function main() {
   console.log(`Building Recommendio for ${REGIONS.join(', ')}`);
+  await streams.load();
   const [gm, gt] = await Promise.all([
     tmdb('/genre/movie/list', { language: 'en-US' }),
     tmdb('/genre/tv/list', { language: 'en-US' }),
@@ -363,16 +472,19 @@ async function main() {
     movie: Object.fromEntries(gm.genres.map((g) => [g.id, g.name])),
     series: Object.fromEntries(gt.genres.map((g) => [g.id, g.name])),
   };
-  const trendingCache = {};
+  const worldCache = {};
   const results = [];
   for (const region of REGIONS) {
     try {
-      results.push(await buildRegion(region, genres, trendingCache));
+      results.push(await buildRegion(region, genres, worldCache));
     } catch (e) {
       console.warn(`! ${e.message}; region skipped`);
       results.push({ region, error: e.message });
     }
   }
+  await streams.save();
+  await fs.mkdir(path.dirname(CACHE_FILE), { recursive: true });
+  await fs.writeFile(CACHE_FILE, JSON.stringify(imdbMap));
   const ok = results.filter((r) => !r.error);
   if (!ok.length) throw new Error('Every region failed; not publishing');
 
@@ -380,48 +492,39 @@ async function main() {
   const ratings = new Ratings(RATINGS_FILE, { mdbKey: process.env.MDBLIST_API_KEY, fetchJson });
   await ratings.load();
   const items = new Map();
-  for (const r of ok) for (const c of r.catalogs) for (const m of c.metas) items.set(m.id, { id: m.id, type: m.type });
+  for (const r of ok) for (const c of r.catalogs) for (const v of Object.values(c.variants)) for (const m of v) items.set(m.id, { id: m.id, type: m.type });
   await ratings.fill([...items.values()]);
   await ratings.save();
   console.log('Ratings:', JSON.stringify(ratings.stats));
+  console.log('Streams check:', JSON.stringify(streams.stats));
 
-  // Static site files, then one folder per country and sort order.
   await fs.rm(OUT, { recursive: true, force: true });
   await fs.cp(SITE, OUT, { recursive: true });
   await fs.copyFile(path.join(ROOT, 'tools', 'home-layout.js'), path.join(OUT, 'home-layout.js'));
-  for (const r of ok) {
-    for (const s of SORTS) {
-      const dir = s.key === 'popular' ? path.join(OUT, r.region) : path.join(OUT, r.region, s.key);
-      await writeVariant(dir, r.region, s.key, r.catalogs, ratings);
-    }
-  }
+  for (const r of ok) await writeRegion(path.join(OUT, r.region), r.region, r.catalogs, ratings);
   const def = ok.find((r) => r.region === DEFAULT) || ok[0];
-  await writeVariant(OUT, def.region, 'popular', def.catalogs, ratings);
+  await writeRegion(OUT, def.region, def.catalogs, ratings);
 
-  // Platform-styled posters, one per (platform, title, rank).
+  // Platform-styled posters for the Top 10 rows.
   const posterJobs = new Map();
-  for (const r of ok) for (const c of r.catalogs) c.metas.forEach((m, i) => {
-    const rel = posterRel(c, m, i);
-    if (!posterJobs.has(rel)) posterJobs.set(rel, {
-      file: path.join(OUT, rel), src: posterSource(m), style: c.style, rank: i + 1,
-      kind: c.type === 'movie' ? 'MOVIES' : 'SERIES',
+  for (const r of ok) for (const c of r.catalogs) {
+    if (c.kind !== 'top10') continue;
+    c.variants[DEFAULT_PERIOD].forEach((m, i) => {
+      const rel = posterRel(c, m, i);
+      if (!posterJobs.has(rel)) posterJobs.set(rel, { file: path.join(OUT, rel), src: posterSource(m), style: c.style, rank: i + 1 });
     });
-  });
+  }
   const posterStats = await renderPosters([...posterJobs.values()], fetchBuffer);
   console.log(`Posters: ${posterStats.ok} made, ${posterStats.failed} failed`);
 
   await writeJSON(path.join(OUT, 'regions.json'), {
     default: def.region,
     regions: ok.map((r) => ({ code: r.region, name: REGION_NAMES[r.region] || r.region })),
-    sorts: SORTS,
   });
   await writeJSON(path.join(OUT, 'status.json'), {
-    updated: new Date().toISOString(), tmdbCalls: calls, ratings: ratings.stats, posters: posterStats,
-    mdblist: !!process.env.MDBLIST_API_KEY,
+    updated: new Date().toISOString(), tmdbCalls: calls, ratings: ratings.stats, streams: streams.stats, posters: posterStats,
     regions: results.map((r) => ({ region: r.region, error: r.error, catalogs: r.status })),
   });
-  await fs.mkdir(path.dirname(CACHE_FILE), { recursive: true });
-  await fs.writeFile(CACHE_FILE, JSON.stringify(imdbMap));
   console.log(`\nDone: ${ok.length}/${REGIONS.length} regions, ${calls} TMDB calls`);
 }
 

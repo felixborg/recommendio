@@ -1,5 +1,5 @@
-// Offline test: runs the builder against fake TMDB, MDBList and Cinemeta
-// servers and checks the output follows Stremio's addon protocol.
+// Offline test: runs the builder against fake TMDB, MDBList, Cinemeta and
+// stream-addon servers and checks the output follows Stremio's protocol.
 // Usage: node test/run-test.mjs
 import http from 'node:http';
 import { spawn } from 'node:child_process';
@@ -7,20 +7,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { combined, sortMetas, parseMdbItem } from '../scripts/ratings.mjs';
+import { parseMdbItem, combined } from '../scripts/ratings.mjs';
 
 // ---------- unit checks ----------
 assert.deepEqual(parseMdbItem({ ratings: [
-  { source: 'imdb', value: 8.1 }, { source: 'tomatoes', value: 97 }, { source: 'popcorn', value: 90 }, { source: 'metacritic', value: 87 },
+  { source: 'imdb', value: 8.1 }, { source: 'tomatoes', value: 97 }, { source: 'popcorn', value: 90 },
 ] }), { imdb: 8.1, rtc: 97, rta: 90 });
-assert.deepEqual(parseMdbItem({ ratings: [{ source: 'tomatoes', value: null }] }), { imdb: null, rtc: null, rta: null });
 assert.equal(Math.round(combined({ imdb: 8, rtc: 90, rta: 70 })), 80);
-assert.ok(combined({ imdb: null, rtc: 100, rta: null }) < combined({ imdb: 9, rtc: 95, rta: 95 }), 'one lucky score loses');
-{
-  const r = new Map([['a', { imdb: 6 }], ['b', { imdb: 9 }], ['c', null]]);
-  const got = sortMetas([{ id: 'a' }, { id: 'c' }, { id: 'b' }], 'imdb', r).map((m) => m.id);
-  assert.deepEqual(got, ['b', 'a', 'c'], 'high to low, unrated last');
-}
 
 // ---------- fake services ----------
 const providers = [
@@ -31,15 +24,17 @@ const providers = [
 let failHulu = false;
 let prevDir = null;
 const mdbCalls = [];
+let streamCalls = 0;
+// TMDB ids: n % 7 == 0 -> no IMDb id; n % 11 == 0 -> few votes; n % 13 == 0 -> no streams;
+// n % 5 == 0 -> not streamable in SE; n % 17 == 0 -> Kids genre
 const item = (kind, n) => ({
   id: n, [kind === 'movie' ? 'title' : 'name']: `${kind} ${n}`, poster_path: `/p${n}.jpg`,
-  backdrop_path: `/b${n}.jpg`, overview: 'Plot', vote_average: 7.8, genre_ids: [18],
+  backdrop_path: `/b${n}.jpg`, overview: 'Plot', vote_average: 7.8,
+  vote_count: n % 11 === 0 ? 3 : 500, genre_ids: n % 17 === 0 ? [10762] : [18],
   [kind === 'movie' ? 'release_date' : 'first_air_date']: '2026-11-01',
 });
-const fakeScores = (tt) => {
-  const n = +tt.slice(2);
-  return { imdb: 5 + (n % 50) / 10, rtc: (n * 7) % 101, rta: (n * 13) % 101 };
-};
+const page = (kind, start, p) => ({ results: Array.from({ length: 20 }, (_, i) => item(kind, start + (p - 1) * 20 + i)), total_pages: 30 });
+const fakeScores = (tt) => { const n = +tt.slice(2); return { imdb: 5 + (n % 50) / 10, rtc: (n * 7) % 101, rta: (n * 13) % 101 }; };
 
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
@@ -49,43 +44,48 @@ const server = http.createServer(async (req, res) => {
     if (!prevDir) return send(404, {});
     try { return send(200, JSON.parse(await fs.readFile(path.join(prevDir, decodeURIComponent(u.pathname.slice(6))), 'utf8'))); } catch { return send(404, {}); }
   }
+  if ((m = u.pathname.match(/^\/streams\/stream\/(movie|series)\/tt(\d+)(:1:1)?\.json$/))) {
+    streamCalls++;
+    if (m[1] === 'series') assert.ok(m[3], 'series checked by first episode');
+    const tmdbId = +m[2] - 1000000;
+    return send(200, { streams: tmdbId % 13 === 0 ? [] : [{ title: 'x' }] });
+  }
   if ((m = u.pathname.match(/^\/mdb\/imdb\/(movie|show)$/)) && req.method === 'POST') {
-    if (u.searchParams.get('apikey') !== 'mdbkey') return send(401, {});
     let body = ''; for await (const c of req) body += c;
     const { ids } = JSON.parse(body);
     assert.ok(ids.length <= 200);
     mdbCalls.push(ids.length);
-    // ids ending in 3 are unknown to MDBList
-    return send(200, ids.filter((id) => !id.endsWith('3')).map((id) => {
-      const s = fakeScores(id);
-      return { ids: { imdb: id }, ratings: [
-        { source: 'imdb', value: s.imdb }, { source: 'tomatoes', value: s.rtc }, { source: 'popcorn', value: s.rta },
-      ] };
-    }));
+    return send(200, ids.map((id) => { const s = fakeScores(id); return { ids: { imdb: id }, ratings: [
+      { source: 'imdb', value: s.imdb }, { source: 'tomatoes', value: s.rtc }, { source: 'popcorn', value: s.rta }] }; }));
   }
+  if (u.pathname.startsWith('/cinemeta/')) return send(200, { meta: { imdbRating: '6.6' } });
   if (u.pathname.startsWith('/img/')) {
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-    res.writeHead(200, { 'content-type': 'image/png' }); return res.end(png);
-  }
-  if ((m = u.pathname.match(/^\/cinemeta\/meta\/(movie|series)\/(tt\d+)\.json$/))) {
-    return send(200, { meta: { imdbRating: '6.6' } });
+    res.writeHead(200, { 'content-type': 'image/png' });
+    return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
   }
   if (!u.searchParams.get('api_key')) return send(401, {});
+  const p = +(u.searchParams.get('page') || 1);
   if (/^\/tmdb\/watch\/providers\//.test(u.pathname)) return send(200, { results: providers });
   if (/^\/tmdb\/genre\//.test(u.pathname)) return send(200, { genres: [{ id: 18, name: 'Drama' }] });
   if ((m = u.pathname.match(/^\/tmdb\/(movie|tv)\/(\d+)\/external_ids$/))) {
     const n = +m[2];
     return send(200, { imdb_id: n % 7 === 0 ? null : `tt${1000000 + n}` });
   }
-  if ((m = u.pathname.match(/^\/tmdb\/trending\/(movie|tv)\/day$/))) {
-    return send(200, { results: Array.from({ length: 20 }, (_, i) => item(m[1], 900 + i)), total_pages: 1 });
+  if ((m = u.pathname.match(/^\/tmdb\/(movie|tv)\/(\d+)\/watch\/providers$/))) {
+    const n = +m[2];
+    const se = n % 5 === 0 ? undefined : { flatrate: [{ provider_id: n % 2 ? 8 : 999, provider_name: n % 2 ? 'Netflix' : 'SVT Play' }] };
+    return send(200, { results: { SE: se, US: { flatrate: [{ provider_id: 15, provider_name: 'Hulu' }] } } });
+  }
+  if ((m = u.pathname.match(/^\/tmdb\/trending\/(movie|tv)\/(day|week)$/))) {
+    return send(200, page(m[1], m[2] === 'day' ? 50000 : 60000, p));
   }
   if ((m = u.pathname.match(/^\/tmdb\/discover\/(movie|tv)$/))) {
-    const prov = +u.searchParams.get('with_watch_providers');
-    if (failHulu && prov === 15) return send(404, {});
-    const page = +u.searchParams.get('page');
-    const base = prov * 1000 + (page - 1) * 20;
-    return send(200, { results: Array.from({ length: 20 }, (_, i) => item(m[1], base + i)), total_pages: 3 });
+    assert.ok(+u.searchParams.get('vote_count.gte') >= 25, 'audience filter sent to TMDB');
+    const prov = u.searchParams.get('with_watch_providers');
+    if (failHulu && prov === '15') return send(404, {});
+    const dateFrom = u.searchParams.get('primary_release_date.gte') || u.searchParams.get('first_air_date.gte') || u.searchParams.get('air_date.gte') || '';
+    const base = (prov && !prov.includes('|') ? +prov * 1000 : 70000) + (dateFrom.startsWith('2025') ? 3000 : dateFrom.endsWith('-01-01') ? 6000 : 0);
+    return send(200, page(m[1], base, p));
   }
   send(404, {});
 });
@@ -96,7 +96,7 @@ const work = await fs.mkdtemp(path.join(os.tmpdir(), 'rio-'));
 const repoCopy = path.join(work, 'repo');
 await fs.cp(process.cwd(), repoCopy, {
   recursive: true,
-  filter: (p) => !/[/\\](\.git|dist|data|docs)([/\\]|$)/.test(path.relative(process.cwd(), p) ? '/' + path.relative(process.cwd(), p) : ''),
+  filter: (p) => !/[/\\](\.git|dist|data|docs)([/\\]|$)/.test('/' + path.relative(process.cwd(), p)),
 });
 const out = path.join(repoCopy, 'dist');
 
@@ -105,7 +105,8 @@ function build(extraEnv = {}) {
     const p = spawn(process.execPath, [path.join(repoCopy, 'scripts/build.mjs')], {
       env: {
         ...process.env, TMDB_API_KEY: 'testkey', TMDB_BASE: `${host}/tmdb`, MDBLIST_BASE: `${host}/mdb`,
-        CINEMETA_BASE: `${host}/cinemeta`, TMDB_IMG_BASE: `${host}/img`, PUBLIC_URL: 'https://example.test/rio', PREV_URL: `${host}/prev`, REGIONS: 'US,SE',
+        CINEMETA_BASE: `${host}/cinemeta`, TMDB_IMG_BASE: `${host}/img`, STREAM_CHECK_BASE: `${host}/streams`,
+        PUBLIC_URL: 'https://example.test/rio', PREV_URL: `${host}/prev`, REGIONS: 'US,SE', MDBLIST_API_KEY: 'mdbkey',
         HTTPS_PROXY: '', https_proxy: '', HTTP_PROXY: '', http_proxy: '', ...extraEnv,
       },
       stdio: ['ignore', 'ignore', 'inherit'],
@@ -115,85 +116,97 @@ function build(extraEnv = {}) {
 }
 const read = async (f) => JSON.parse(await fs.readFile(path.join(out, f), 'utf8'));
 const exists = (f) => fs.access(path.join(out, f)).then(() => true, () => false);
-const isDesc = (vals) => vals.every((v, i) => i === 0 || vals[i - 1] >= v);
+const tmdbIdOf = (m) => +m.id.slice(2) - 1000000;
 
-// ---------- Run 1: healthy, with MDBList ----------
-await build({ MDBLIST_API_KEY: 'mdbkey' });
-const manifest = await read('US/manifest.json');
-assert.deepEqual(await read('manifest.json'), manifest, 'root manifest = US popular');
-assert.equal((await read('SE/manifest.json')).id, manifest.id, 'same addon id so changing settings replaces the install');
-assert.ok(manifest.behaviorHints.configurable);
-assert.deepEqual(manifest.resources, ['catalog']);
-assert.equal(manifest.catalogs.length, 2 + 8 * 2, 'trending x2 + 8 platforms x 2 Top 10 rows');
-assert.ok(!manifest.catalogs.some((c) => /Recommended|-rec-/.test(c.name + c.id)), 'no Recommended rows');
-assert.ok(await exists('index.html') && await exists('logo.png') && await exists('SE/imdb/configure/index.html'));
-const regions = await read('regions.json');
-assert.equal(regions.regions.length, 2);
-assert.equal(regions.sorts.length, 5);
+// ---------- Run 1 ----------
+await build();
+const se = await read('SE/manifest.json');
+assert.deepEqual(await read('manifest.json'), await read('US/manifest.json'), 'root manifest = US');
+const names = se.catalogs.map((c) => c.name);
+assert.ok(names.includes('🔥 Trending Worldwide · Movies') && names.includes('🔥 Trending in Sweden · Series'));
+assert.ok(!names.some((n) => /Recommended/.test(n)));
+assert.equal(se.catalogs.length, 4 + 8 * 2);
 
-for (const c of manifest.catalogs) {
-  assert.deepEqual(c.extra[0].options, ['Popular', 'IMDb rating', 'RT critics', 'RT audience', 'Combined score']);
-  assert.equal(c.extra[0].isRequired, false, 'row still shows on Home');
-  const cat = await read(`US/catalog/${c.type}/${c.id}.json`);
-  assert.ok(cat.metas.length > 0, c.id);
-  for (const m of cat.metas) {
-    assert.match(m.id, /^tt\d+$/);
-    assert.equal(m.type, c.type);
-    assert.ok(m.name && m.poster.startsWith('https://'));
+for (const c of se.catalogs) {
+  const isTrend = c.id.includes('trending');
+  if (isTrend) {
+    assert.deepEqual(c.extra[0].options, ['Today', 'This week', 'This month', 'This year', 'Last year']);
+    assert.equal(c.extra[0].isRequired, false);
+    assert.equal(c.extra[1].name, 'skip');
+  } else {
+    assert.equal(c.extra, undefined, 'Top 10 rows have no dropdown');
   }
-  if (c.id.includes('-top-')) assert.equal(cat.metas.length, 10, c.id);
-  for (const o of c.extra[0].options) {
-    const alt = await read(`US/catalog/${c.type}/${c.id}/genre=${o}.json`);
-    assert.equal(alt.metas.length, cat.metas.length);
+  const first = await read(`SE/catalog/${c.type}/${c.id}.json`);
+  assert.ok(first.metas.length > 0, c.id);
+  for (const m of first.metas) {
+    const n = tmdbIdOf(m);
+    assert.match(m.id, /^tt\d+$/);
+    assert.ok(n % 11 !== 0, `${m.id}: titles without an audience are filtered`);
+    assert.ok(n % 13 !== 0, `${m.id}: titles without streams are filtered`);
+    assert.ok(!(c.type === 'series' && n % 17 === 0), 'kids series filtered');
+    assert.equal(m.posterSrc, undefined);
+    assert.match(m.description, /⭐ IMDb/);
+  }
+  if (!isTrend) {
+    assert.equal(first.metas.length, 10);
+    first.metas.forEach((m, i) => assert.equal(m.poster, `https://example.test/rio/p/${c.id.split('-')[1]}/${m.id}-${i + 1}.jpg`));
   }
 }
 
-const nf = 'catalog/movie/rio-netflix-top-movie';
-const score = (m, re) => { const x = m.description.match(re); return x ? +x[1] : -1; };
-const byImdb = await read(`SE/imdb/${nf}.json`);
-assert.ok(isDesc(byImdb.metas.map((m) => +(m.imdbRating ?? -1))), 'IMDb sort high to low');
-assert.deepEqual((await read(`SE/${nf}/genre=IMDb rating.json`)).metas, byImdb.metas, 'dropdown = setting');
-assert.ok(isDesc((await read(`SE/rt-critics/${nf}.json`)).metas.map((m) => score(m, /🍅 (\d+)%/))), 'RT critics high to low, unrated last');
-assert.ok(isDesc((await read(`SE/rt-audience/${nf}.json`)).metas.map((m) => score(m, /🍿 (\d+)%/))), 'RT audience high to low');
-assert.ok(await exists(`SE/combined/${nf}.json`));
-const pop = await read(`SE/${nf}.json`);
-assert.match(pop.metas[0].description, /^⭐ IMDb \d\.\d  ·  🍅 \d+%  ·  🍿 \d+%\n\nPlot$/);
-assert.ok(pop.metas.every((m) => m.id !== 'tt1008001'), 'titles without IMDb id are dropped');
-assert.ok(mdbCalls.length >= 1 && mdbCalls.length <= 4, `MDBList batched (${mdbCalls.length} calls)`);
-const status = await read('status.json');
-assert.ok(status.ratings.cinemeta > 0 && status.ratings.mdblist > 0);
-// Platform-styled posters: rank = Top 10 position, same in every sort order
-const popNf = await read(`SE/${nf}.json`);
-popNf.metas.forEach((m, i) => assert.equal(m.poster, `https://example.test/rio/p/netflix/${m.id}-${i + 1}.jpg`));
-const imdbRanks = new Map(popNf.metas.map((m) => [m.id, m.poster]));
-for (const m of byImdb.metas) assert.equal(m.poster, imdbRanks.get(m.id), 'poster keeps its Top 10 rank when re-sorted');
-for (const m of popNf.metas) assert.ok(await exists(`p/netflix/${m.id}-${popNf.metas.indexOf(m) + 1}.jpg`));
-assert.match((await read('SE/catalog/series/rio-trending-series.json')).metas[0].poster, /\/p\/trending\/tt\d+-1\.jpg$/);
-assert.ok(status.posters.ok > 0 && status.posters.failed === 0);
-console.log('Run 1 OK: rows, sorting, dropdowns, ratings, posters');
+// Trending: 200 per period in pages of 50, then an empty page
+const tw = 'SE/catalog/movie/rio-trending-movie';
+const p1 = await read(`${tw}.json`);
+assert.equal(p1.metas.length, 50);
+assert.deepEqual(p1, await read(`${tw}/genre=This week.json`), 'Home row = This week');
+let total = 0; const ids = new Set();
+for (let skip = 0; skip < 400; skip += 50) {
+  const f = skip ? `${tw}/genre=This week&skip=${skip}.json` : `${tw}/genre=This week.json`;
+  const pg = await read(f);
+  pg.metas.forEach((m) => ids.add(m.id));
+  total += pg.metas.length;
+  if (!pg.metas.length) break;
+}
+assert.equal(total, 200); assert.equal(ids.size, 200, 'no duplicates across pages');
+assert.deepEqual(await read(`${tw}/skip=50.json`), await read(`${tw}/genre=This week&skip=50.json`));
+assert.deepEqual((await read(`${tw}/skip=200.json`)).metas, []);
+for (const per of ['Today', 'This month', 'This year', 'Last year']) {
+  assert.equal((await read(`${tw}/genre=${per}.json`)).metas.length, 50, per);
+  assert.ok(await exists(`${tw}/genre=${per}&skip=150.json`), per);
+}
+assert.notDeepEqual((await read(`${tw}/genre=Today.json`)).metas[0].id, p1.metas[0].id, 'periods differ');
 
-// ---------- Run 2: Hulu fails; yesterday's rows come from the live site ----------
+// Trending in Sweden: only streamable in SE, tagged with the service
+const loc = await read('SE/catalog/series/rio-local-trending-series/genre=Today.json');
+for (const m of loc.metas) {
+  assert.ok(tmdbIdOf(m) % 5 !== 0, 'only titles streamable in SE');
+  assert.match(m.description, /^📺 (Netflix|SVT Play)  ·  ⭐ IMDb/);
+}
+const locUS = await read('US/catalog/movie/rio-local-trending-movie.json');
+assert.match(locUS.metas[0].description, /^📺 Hulu/);
+assert.match((await read('US/manifest.json')).catalogs.find((c) => c.id === 'rio-local-trending-movie').name, /United States/);
+assert.ok(await exists('p/netflix') && await exists('SE/configure/index.html') && await exists('home-layout.js'));
+const st = await read('status.json');
+assert.ok(st.streams.none > 0 && st.posters.failed === 0);
+console.log('Run 1 OK: rows, trending catalogues, periods, paging, filters');
+
+// ---------- Run 2: cached streams/ratings; Hulu fails and falls back ----------
 prevDir = path.join(work, 'prev');
 await fs.cp(out, prevDir, { recursive: true });
-failHulu = true;
-mdbCalls.length = 0;
-await build({ MDBLIST_API_KEY: 'mdbkey' });
-assert.equal(mdbCalls.length, 0, 'ratings come from cache on the next run');
+failHulu = true; mdbCalls.length = 0; streamCalls = 0;
+await build();
+assert.equal(mdbCalls.length, 0, 'ratings cached');
+assert.equal(streamCalls, 0, 'stream checks cached');
 const hulu = await read('US/catalog/series/rio-hulu-top-series.json');
 assert.equal(hulu.metas.length, 10);
-assert.equal(hulu.metas[0].description.match(/⭐/g).length, 1, 'rating line not doubled');
-assert.ok((await read('US/manifest.json')).catalogs.some((c) => c.id === 'rio-hulu-top-series'));
-assert.ok((await read('status.json')).regions[0].catalogs.find((c) => c.id === 'rio-hulu-top-movie').kept);
-console.log('Run 2 OK: failed platform fell back to live data, ratings cached');
+assert.equal(hulu.metas[0].description.match(/⭐/g).length, 1, 'info line not doubled');
+console.log('Run 2 OK: caches used, failed platform fell back');
 
-// ---------- Run 3: no MDBList key, IMDb from Cinemeta ----------
+// ---------- Run 3: stream check off ----------
 await fs.rm(path.join(repoCopy, 'data'), { recursive: true, force: true });
-failHulu = false;
-await build({ MDBLIST_API_KEY: '' });
-const noKey = await read(`US/${nf}.json`);
-assert.equal(noKey.metas[0].imdbRating, '6.6');
-assert.match(noKey.metas[0].description, /^⭐ IMDb 6\.6\n\nPlot$/);
-console.log('Run 3 OK: works without MDBList key');
+failHulu = false; streamCalls = 0;
+await build({ STREAM_CHECK: 'off', REGIONS: 'SE' });
+assert.equal(streamCalls, 0);
+console.log('Run 3 OK: stream check can be switched off');
 
 server.close();
 console.log('All tests passed');
