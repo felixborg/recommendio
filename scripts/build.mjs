@@ -241,6 +241,7 @@ function periodWindow(type, period) {
   const y = new Date().getUTCFullYear();
   const [from, to] = {
     'This month': [daysAgo(30), today()],
+    Recent: [daysAgo(730), today()],
     'This year': [`${y}-01-01`, today()],
     'Last year': [`${y - 1}-01-01`, `${y - 1}-12-31`],
   }[period];
@@ -293,7 +294,17 @@ async function buildTrendingLocal(type, region, platforms, genres) {
   const prov = providerParams(region, [...ourIds.keys()]);
   const variants = {};
   for (const period of PERIODS) {
-    variants[period] = await collect(type, periodSource(type, period, prov), TRENDING_SIZE, genres, { accept, maxPages: 25 });
+    let source = periodSource(type, period, prov);
+    if (period === 'Today' || period === 'This week') {
+      // Worldwide trending runs out of titles streamable here before 200;
+      // top up with what's most popular on this country's services lately.
+      const trending = source;
+      const recent = (page) => tmdb(`/discover/${KIND[type]}`, baseParams(type, {
+        ...prov, ...periodWindow(type, 'Recent'), sort_by: 'popularity.desc', page,
+      })).then((r) => r.results);
+      source = (page) => (page <= 20 ? trending(page) : recent(page - 20));
+    }
+    variants[period] = await collect(type, source, TRENDING_SIZE, genres, { accept, maxPages: 35 });
   }
   return variants;
 }
