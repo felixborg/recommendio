@@ -15,7 +15,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLATFORMS, ADDON, DEFAULT_REGIONS, REGION_NAMES } from './config.mjs';
-import { Ratings, infoLine, DIVIDER } from './ratings.mjs';
+import { Ratings, infoLine } from './ratings.mjs';
 import { StreamCheck } from './streams.mjs';
 import { renderPosters, STYLES } from './posters.mjs';
 
@@ -363,7 +363,7 @@ async function buildRegion(REGION, genres) {
 }
 
 // Earlier info lines (any format) at the top of a description.
-const INFO_BLOCK = /^(?:(?:📺|⭐|🍅|🍿|━)[^\n]*\n+)+/u;
+const INFO_BLOCK = /^(?:(?:┃ ?)?(?:📺|⭐|🍅|🍿|━)[^\n]*\n+)+/u;
 
 function decorate(meta, r) {
   const line = infoLine(r, meta.service);
@@ -372,7 +372,9 @@ function decorate(meta, r) {
   return {
     ...rest,
     imdbRating: r?.imdb ? r.imdb.toFixed(1) : undefined,
-    description: line ? `${line}\n${DIVIDER}\n${plot}`.trim() : plot || undefined,
+    // The TV app ignores line breaks, so frame the scores instead of using a
+    // divider line: reads well both inline (TV) and on its own line (web).
+    description: line ? `┃ ${line} ┃\n${plot}`.trim() : plot || undefined,
   };
 }
 
