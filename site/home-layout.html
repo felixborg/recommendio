@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recommendio · Home layout</title>
+<link rel="icon" href="logo.png">
+<style>
+  body { margin:0; font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; color:#f2f0ff; background:#0f0d1a; }
+  main { max-width:640px; margin:0 auto; padding:40px 20px; }
+  .card { background:#1b1830; border:1px solid #2c2850; border-radius:16px; padding:22px; margin-bottom:16px; }
+  a.btn { display:inline-block; padding:12px 18px; border-radius:10px; background:#7b5bf5; color:#fff; font-weight:600; text-decoration:none; }
+  ol { color:#a9a4c9; } b { color:#f2f0ff; } code { color:#a68bff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Put Recommendio first on Home</h1>
+  <div class="card">
+    <p>Moves Recommendio's rows directly under <b>Continue watching</b> and hides other addons' Home rows, on your Stremio account, so laptop, phone and TV all match. Search, streams and subtitles keep working. A backup of your old setup is saved in your browser first.</p>
+    <p><a class="btn" id="bm" href="#">Recommendio: Home layout</a></p>
+    <ol>
+      <li>Drag the purple button to your bookmarks bar (computer browser).</li>
+      <li>Sign in at <b>web.stremio.com</b> and click the bookmark there.</li>
+      <li>Restart Stremio on your TV and phone.</li>
+    </ol>
+    <p>No bookmarks bar? On web.stremio.com press F12 → Console, paste <a href="home-layout.js" style="color:#a68bff">this script</a> and press Enter. To undo, run <code>rioRestoreHomeLayout()</code> in the same console.</p>
+    <p>Run it again after installing a new addon or reinstalling Recommendio.</p>
+  </div>
+</main>
+<script>
+  fetch('home-layout.js').then((r) => r.text()).then((code) => {
+    document.getElementById('bm').href = 'javascript:' + encodeURIComponent(code);
+  });
+</script>
+</body>
+</html>

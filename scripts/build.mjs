@@ -388,6 +388,7 @@ async function main() {
   // Static site files, then one folder per country and sort order.
   await fs.rm(OUT, { recursive: true, force: true });
   await fs.cp(SITE, OUT, { recursive: true });
+  await fs.copyFile(path.join(ROOT, 'tools', 'home-layout.js'), path.join(OUT, 'home-layout.js'));
   for (const r of ok) {
     for (const s of SORTS) {
       const dir = s.key === 'popular' ? path.join(OUT, r.region) : path.join(OUT, r.region, s.key);

@@ -39,3 +39,13 @@ TMDB_API_KEY=... REGIONS=SE npm run build
 Platforms and countries are listed in `scripts/config.mjs`.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## Home screen layout (Recommendio first, other rows hidden)
+
+Stremio has no setting for row order, so `tools/home-layout.js` changes it on your Stremio account (all devices follow):
+
+- moves Recommendio to the top, directly under Continue watching
+- hides other addons' Home rows (searchable catalogs stay searchable; Discover/Calendar catalogs stay)
+- saves a backup of the old setup in your browser first; undo with `rioRestoreHomeLayout()`
+
+Run it: open https://felixborg.github.io/recommendio/home-layout.html and use the bookmarklet on web.stremio.com, or paste `tools/home-layout.js` into the browser console there. Re-run after installing a new addon or reinstalling Recommendio.
