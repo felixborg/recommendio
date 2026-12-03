@@ -105,7 +105,7 @@ function build(extraEnv = {}) {
     const p = spawn(process.execPath, [path.join(repoCopy, 'scripts/build.mjs')], {
       env: {
         ...process.env, TMDB_API_KEY: 'testkey', TMDB_BASE: `${host}/tmdb`, MDBLIST_BASE: `${host}/mdb`,
-        CINEMETA_BASE: `${host}/cinemeta`, TMDB_IMG_BASE: `${host}/img`, STREAM_CHECK_BASE: `${host}/streams`,
+        CINEMETA_BASE: `${host}/cinemeta`, TMDB_IMG_BASE: `${host}/img`, STREAM_CHECK_BASE: `${host}/streams`, STREAM_CHECK_SPACING_MS: '0',
         PUBLIC_URL: 'https://example.test/rio', PREV_URL: `${host}/prev`, REGIONS: 'US,SE', MDBLIST_API_KEY: 'mdbkey',
         HTTPS_PROXY: '', https_proxy: '', HTTP_PROXY: '', http_proxy: '', ...extraEnv,
       },

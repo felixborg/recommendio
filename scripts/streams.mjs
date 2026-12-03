@@ -9,12 +9,15 @@ const BASE = (process.env.STREAM_CHECK_BASE || 'https://torrentio.strem.fun').re
 const ENABLED = process.env.STREAM_CHECK !== 'off';
 const POS_TTL = 14 * 864e5;
 const NEG_TTL = 2 * 864e5;
+const SPACING_MS = +(process.env.STREAM_CHECK_SPACING_MS || 300);
 
 export class StreamCheck {
   constructor(file) {
     this.file = file;
     this.cache = {};
     this.stats = { checked: 0, cached: 0, none: 0, errors: 0, enabled: ENABLED };
+    this.queue = Promise.resolve();
+    this.nextAt = 0;
   }
 
   async load() {
@@ -38,24 +41,42 @@ export class StreamCheck {
       return c.n > 0;
     }
     const sid = type === 'series' ? `${id}:1:1` : id;
-    try {
-      const ctrl = AbortSignal.timeout(15000);
-      const res = await fetch(`${BASE}/stream/${type}/${sid}.json`, { signal: ctrl, headers: { accept: 'application/json' } });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const j = await res.json();
-      const n = Array.isArray(j?.streams) ? j.streams.length : 0;
-      this.cache[id] = { n, t: Date.now() };
-      this.stats.checked++;
-      if (n === 0) this.stats.none++;
-      return n > 0;
-    } catch {
+    // One request at a time, spaced out, so the stream addon isn't hammered.
+    const run = this.queue.then(async () => {
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        const wait = this.nextAt - Date.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+        this.nextAt = Date.now() + SPACING_MS;
+        try {
+          const res = await fetch(`${BASE}/stream/${type}/${sid}.json`, { signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
+          if (res.status === 429 || res.status >= 500) {
+            this.lastError = `HTTP ${res.status}`;
+            this.nextAt = Date.now() + 5000 * attempt; // back off
+            continue;
+          }
+          if (!res.ok) { this.lastError = `HTTP ${res.status}`; return null; }
+          const j = await res.json();
+          return Array.isArray(j?.streams) ? j.streams.length : 0;
+        } catch (e) {
+          this.lastError = e.message;
+        }
+      }
+      return null;
+    });
+    this.queue = run.catch(() => null);
+    const n = await run;
+    if (n === null) {
       this.stats.errors++;
-      // If the stream addon is unreachable from here, stop asking for this run.
+      this.stats.lastError = this.lastError;
       if (this.stats.errors >= 25 && this.stats.errors > this.stats.checked) {
-        if (!this.tripped) console.warn('Stream check unavailable; keeping titles unfiltered this run');
+        if (!this.tripped) console.warn(`Stream check unavailable (${this.lastError}); keeping titles unfiltered this run`);
         this.tripped = true;
       }
       return true;
     }
+    this.cache[id] = { n, t: Date.now() };
+    this.stats.checked++;
+    if (n === 0) this.stats.none++;
+    return n > 0;
   }
 }
