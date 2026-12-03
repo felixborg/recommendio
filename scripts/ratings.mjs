@@ -163,11 +163,28 @@ export function sortMetas(metas, sortKey, ratings) {
     .map((x) => x.m);
 }
 
-export function ratingLine(r) {
-  if (!r) return '';
-  const parts = [];
-  if (r.imdb) parts.push(`⭐ IMDb ${r.imdb.toFixed(1)}`);
-  if (r.rtc !== null && r.rtc !== undefined) parts.push(`🍅 ${Math.round(r.rtc)}%`);
-  if (r.rta !== null && r.rta !== undefined) parts.push(`🍿 ${Math.round(r.rta)}%`);
-  return parts.join('  ·  ');
+// Unicode "mathematical sans-serif bold" letters and digits, so the scores
+// stand out in Stremio's plain-text description box.
+export function bold(text) {
+  return [...String(text)].map((ch) => {
+    const c = ch.codePointAt(0);
+    if (c >= 65 && c <= 90) return String.fromCodePoint(0x1d5d4 + c - 65);
+    if (c >= 97 && c <= 122) return String.fromCodePoint(0x1d5ee + c - 97);
+    if (c >= 48 && c <= 57) return String.fromCodePoint(0x1d7ec + c - 48);
+    return ch;
+  }).join('');
 }
+
+export const DIVIDER = '━━━━━━━━━━━━━━━━━━━━';
+
+// e.g. "⭐ 𝗜𝗠𝗗𝗯 𝟳.𝟰   🍅 𝟵𝟯%   🍿 𝟴𝟱%   📺 𝗡𝗲𝘁𝗳𝗹𝗶𝘅"
+export function infoLine(r, service) {
+  const parts = [];
+  if (r?.imdb) parts.push(`⭐ ${bold(`IMDb ${r.imdb.toFixed(1)}`)}`);
+  if (r?.rtc !== null && r?.rtc !== undefined) parts.push(`🍅 ${bold(Math.round(r.rtc))}%`);
+  if (r?.rta !== null && r?.rta !== undefined) parts.push(`🍿 ${bold(Math.round(r.rta))}%`);
+  if (service) parts.push(`📺 ${bold(service)}`);
+  return parts.join('   ');
+}
+
+export const ratingLine = (r) => infoLine(r);

@@ -7,13 +7,16 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { parseMdbItem, combined } from '../scripts/ratings.mjs';
+import { parseMdbItem, combined, bold, infoLine } from '../scripts/ratings.mjs';
 
 // ---------- unit checks ----------
 assert.deepEqual(parseMdbItem({ ratings: [
   { source: 'imdb', value: 8.1 }, { source: 'tomatoes', value: 97 }, { source: 'popcorn', value: 90 },
 ] }), { imdb: 8.1, rtc: 97, rta: 90 });
 assert.equal(Math.round(combined({ imdb: 8, rtc: 90, rta: 70 })), 80);
+assert.equal(bold('IMDb 7.4'), '𝗜𝗠𝗗𝗯 𝟳.𝟰');
+assert.equal(infoLine({ imdb: 7.4, rtc: 93, rta: 85 }, 'Netflix'), '⭐ 𝗜𝗠𝗗𝗯 𝟳.𝟰   🍅 𝟵𝟯%   🍿 𝟴𝟱%   📺 𝗡𝗲𝘁𝗳𝗹𝗶𝘅');
+const IMDB = '⭐ ' + bold('IMDb');
 
 // ---------- fake services ----------
 const providers = [
@@ -145,7 +148,7 @@ for (const c of se.catalogs) {
     assert.ok(n % 13 !== 0, `${m.id}: titles without streams are filtered`);
     assert.ok(!(c.type === 'series' && n % 17 === 0), 'kids series filtered');
     assert.equal(m.posterSrc, undefined);
-    assert.match(m.description, /⭐ IMDb/);
+    assert.ok(m.description.startsWith(IMDB) && m.description.includes('\n━━━━'), 'bold score line + divider');
   }
   if (!isTrend) {
     assert.equal(first.metas.length, 10);
@@ -179,10 +182,10 @@ assert.notDeepEqual((await read(`${tw}/genre=Today.json`)).metas[0].id, p1.metas
 const tr = await read('SE/catalog/series/rio-trending-series/genre=Today.json');
 assert.ok(tr.metas.some((m) => tmdbIdOf(m) % 5 === 0), 'not limited to titles streamable in SE');
 for (const m of tr.metas) {
-  if (tmdbIdOf(m) % 5 === 0) assert.match(m.description, /^⭐ IMDb/, 'no tag when not streamable here');
-  else assert.match(m.description, /^📺 (Netflix|SVT Play)  ·  ⭐ IMDb/);
+  if (tmdbIdOf(m) % 5 === 0) assert.ok(!m.description.includes('📺'), 'no tag when not streamable here');
+  else assert.ok(m.description.split('\n')[0].includes('📺 ' + bold(tmdbIdOf(m) % 2 ? 'Netflix' : 'SVT Play')));
 }
-assert.match((await read('US/catalog/movie/rio-trending-movie.json')).metas[0].description, /^📺 Hulu/);
+assert.ok((await read('US/catalog/movie/rio-trending-movie.json')).metas[0].description.split('\n')[0].endsWith('📺 ' + bold('Hulu')));
 assert.ok(await exists('p/netflix') && await exists('SE/configure/index.html') && await exists('home-layout.js'));
 const st = await read('status.json');
 assert.ok(st.streams.none > 0 && st.posters.failed === 0);
@@ -198,6 +201,8 @@ assert.equal(streamCalls, 0, 'stream checks cached');
 const hulu = await read('US/catalog/series/rio-hulu-top-series.json');
 assert.equal(hulu.metas.length, 10);
 assert.equal(hulu.metas[0].description.match(/⭐/g).length, 1, 'info line not doubled');
+assert.equal(hulu.metas[0].description.match(/━+/g).length, 1, 'divider not doubled');
+assert.ok(hulu.metas[0].description.endsWith('\nPlot'));
 console.log('Run 2 OK: caches used, failed platform fell back');
 
 // ---------- Run 3: stream check off ----------

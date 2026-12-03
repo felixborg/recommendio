@@ -15,7 +15,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLATFORMS, ADDON, DEFAULT_REGIONS, REGION_NAMES } from './config.mjs';
-import { Ratings, ratingLine } from './ratings.mjs';
+import { Ratings, infoLine, DIVIDER } from './ratings.mjs';
 import { StreamCheck } from './streams.mjs';
 import { renderPosters, STYLES } from './posters.mjs';
 
@@ -362,19 +362,17 @@ async function buildRegion(REGION, genres) {
   return { region: REGION, catalogs, status };
 }
 
-const INFO_LINE = /^(📺|⭐|🍅|🍿)[^\n]*\n\n?/u;
+// Earlier info lines (any format) at the top of a description.
+const INFO_BLOCK = /^(?:(?:📺|⭐|🍅|🍿|━)[^\n]*\n+)+/u;
 
 function decorate(meta, r) {
-  const parts = [];
-  if (meta.service) parts.push(`📺 ${meta.service}`);
-  const line = ratingLine(r);
-  if (line) parts.push(line);
-  const plot = (meta.description || '').replace(INFO_LINE, '');
+  const line = infoLine(r, meta.service);
+  const plot = (meta.description || '').replace(INFO_BLOCK, '').trim();
   const { service, posterSrc, ...rest } = meta;
   return {
     ...rest,
     imdbRating: r?.imdb ? r.imdb.toFixed(1) : undefined,
-    description: parts.length ? `${parts.join('  ·  ')}\n\n${plot}`.trim() : plot || undefined,
+    description: line ? `${line}\n${DIVIDER}\n${plot}`.trim() : plot || undefined,
   };
 }
 
