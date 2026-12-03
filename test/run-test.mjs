@@ -123,9 +123,9 @@ await build();
 const se = await read('SE/manifest.json');
 assert.deepEqual(await read('manifest.json'), await read('US/manifest.json'), 'root manifest = US');
 const names = se.catalogs.map((c) => c.name);
-assert.ok(names.includes('🔥 Trending Worldwide · Movies') && names.includes('🔥 Trending in Sweden · Series'));
+assert.deepEqual(names.slice(0, 2), ['🔥 Trending Movies', '🔥 Trending Series'], 'one Trending row per type');
 assert.ok(!names.some((n) => /Recommended/.test(n)));
-assert.equal(se.catalogs.length, 4 + 8 * 2);
+assert.equal(se.catalogs.length, 2 + 8 * 2);
 
 for (const c of se.catalogs) {
   const isTrend = c.id.includes('trending');
@@ -175,15 +175,14 @@ for (const per of ['Today', 'This month', 'This year', 'Last year']) {
 }
 assert.notDeepEqual((await read(`${tw}/genre=Today.json`)).metas[0].id, p1.metas[0].id, 'periods differ');
 
-// Trending in Sweden: only streamable in SE, tagged with the service
-const loc = await read('SE/catalog/series/rio-local-trending-series/genre=Today.json');
-for (const m of loc.metas) {
-  assert.ok(tmdbIdOf(m) % 5 !== 0, 'only titles streamable in SE');
-  assert.match(m.description, /^📺 (Netflix|SVT Play)  ·  ⭐ IMDb/);
+// Trending is worldwide; titles streamable in the chosen country get a service tag
+const tr = await read('SE/catalog/series/rio-trending-series/genre=Today.json');
+assert.ok(tr.metas.some((m) => tmdbIdOf(m) % 5 === 0), 'not limited to titles streamable in SE');
+for (const m of tr.metas) {
+  if (tmdbIdOf(m) % 5 === 0) assert.match(m.description, /^⭐ IMDb/, 'no tag when not streamable here');
+  else assert.match(m.description, /^📺 (Netflix|SVT Play)  ·  ⭐ IMDb/);
 }
-const locUS = await read('US/catalog/movie/rio-local-trending-movie.json');
-assert.match(locUS.metas[0].description, /^📺 Hulu/);
-assert.match((await read('US/manifest.json')).catalogs.find((c) => c.id === 'rio-local-trending-movie').name, /United States/);
+assert.match((await read('US/catalog/movie/rio-trending-movie.json')).metas[0].description, /^📺 Hulu/);
 assert.ok(await exists('p/netflix') && await exists('SE/configure/index.html') && await exists('home-layout.js'));
 const st = await read('status.json');
 assert.ok(st.streams.none > 0 && st.posters.failed === 0);

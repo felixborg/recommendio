@@ -44,7 +44,14 @@ const isBearer = KEY.length > 40; // v4 read access tokens are long JWTs
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let calls = 0;
 
-async function tmdb(p, params = {}) {
+const tmdbMemo = new Map();
+function tmdb(p, params = {}) {
+  const k = p + '?' + new URLSearchParams(params).toString();
+  if (!tmdbMemo.has(k)) tmdbMemo.set(k, tmdbRaw(p, params).catch((e) => { tmdbMemo.delete(k); throw e; }));
+  return tmdbMemo.get(k);
+}
+
+async function tmdbRaw(p, params = {}) {
   const url = new URL(TMDB + p);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
   if (!isBearer) url.searchParams.set('api_key', KEY);
@@ -273,38 +280,21 @@ async function servicesFor(kind, id) {
   return providerCache.get(k);
 }
 
-async function buildTrendingWorld(type, genres) {
-  const variants = {};
-  for (const period of PERIODS) {
-    variants[period] = await collect(type, periodSource(type, period), TRENDING_SIZE, genres, { maxPages: 20 });
-  }
-  return variants;
-}
-
-async function buildTrendingLocal(type, region, platforms, genres) {
+// One Trending row per type: what's trending worldwide, tagged with the
+// service it's on in this country when it streams here.
+async function buildTrending(type, region, platforms, genres) {
   const ourIds = new Map();
   for (const pl of platforms) for (const id of pl.providerIds) ourIds.set(id, pl.name);
-  const accept = async (r) => {
+  const tag = async (r) => {
     const res = (await servicesFor(KIND[type], r.id))[region];
     const offers = [...(res?.flatrate || []), ...(res?.free || []), ...(res?.ads || [])];
-    if (!offers.length) return false;
+    if (!offers.length) return {};
     const ours = offers.find((o) => ourIds.has(o.provider_id));
     return { service: ours ? ourIds.get(ours.provider_id) : offers[0].provider_name };
   };
-  const prov = providerParams(region, [...ourIds.keys()]);
   const variants = {};
   for (const period of PERIODS) {
-    let source = periodSource(type, period, prov);
-    if (period === 'Today' || period === 'This week') {
-      // Worldwide trending runs out of titles streamable here before 200;
-      // top up with what's most popular on this country's services lately.
-      const trending = source;
-      const recent = (page) => tmdb(`/discover/${KIND[type]}`, baseParams(type, {
-        ...prov, ...periodWindow(type, 'Recent'), sort_by: 'popularity.desc', page,
-      })).then((r) => r.results);
-      source = (page) => (page <= 20 ? trending(page) : recent(page - 20));
-    }
-    variants[period] = await collect(type, source, TRENDING_SIZE, genres, { accept, maxPages: 35 });
+    variants[period] = await collect(type, periodSource(type, period), TRENDING_SIZE, genres, { accept: tag, maxPages: 20 });
   }
   return variants;
 }
@@ -325,21 +315,14 @@ async function readPrev(region, type, id) {
 
 const LABEL = { movie: 'Movies', series: 'Series' };
 
-async function buildRegion(REGION, genres, worldCache) {
+async function buildRegion(REGION, genres) {
   console.log(`\n== ${REGION} ==`);
   const platforms = await resolveProviders(REGION);
-  const country = REGION_NAMES[REGION] || REGION;
   const jobs = [];
   for (const type of ['movie', 'series']) {
     jobs.push({
-      id: `rio-trending-${type}`, type, name: `🔥 Trending Worldwide · ${LABEL[type]}`, kind: 'trending',
-      build: () => (worldCache[type] ??= buildTrendingWorld(type, genres[type])),
-    });
-  }
-  for (const type of ['movie', 'series']) {
-    jobs.push({
-      id: `rio-local-trending-${type}`, type, name: `🔥 Trending in ${country} · ${LABEL[type]}`, kind: 'trending',
-      build: () => buildTrendingLocal(type, REGION, platforms, genres[type]),
+      id: `rio-trending-${type}`, type, name: `🔥 Trending ${LABEL[type]}`, kind: 'trending',
+      build: () => buildTrending(type, REGION, platforms, genres[type]),
     });
   }
   for (const pl of platforms) {
@@ -483,11 +466,10 @@ async function main() {
     movie: Object.fromEntries(gm.genres.map((g) => [g.id, g.name])),
     series: Object.fromEntries(gt.genres.map((g) => [g.id, g.name])),
   };
-  const worldCache = {};
-  const results = [];
+    const results = [];
   for (const region of REGIONS) {
     try {
-      results.push(await buildRegion(region, genres, worldCache));
+      results.push(await buildRegion(region, genres));
     } catch (e) {
       console.warn(`! ${e.message}; region skipped`);
       results.push({ region, error: e.message });

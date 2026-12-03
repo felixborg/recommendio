@@ -9,7 +9,7 @@ A Stremio addon that puts daily **Top 10** rows for every big streaming service 
 - `scripts/build.mjs` runs daily in GitHub Actions (`.github/workflows/daily.yml`, 04:00 UTC).
 - It asks [TMDB](https://www.themoviedb.org/) which titles are on each platform in each country (TMDB's watch-provider data comes from JustWatch):
   - **Top 10**: the 10 most popular titles on that platform today.
-  - **Trending Worldwide** and **Trending in <your country>** (only titles streamable there, tagged with the service): about 200 titles each, scrollable under See All, with a period dropdown (Today, This week, This month, This year, Last year). Today/This week use TMDB's trending lists; longer periods use the most popular releases of that period.
+  - **Trending** (movies, series): worldwide trending, with the service tagged when a title streams in your country: about 200 titles each, scrollable under See All, with a period dropdown (Today, This week, This month, This year, Last year). Today/This week use TMDB's trending lists; longer periods use the most popular releases of that period.
 - Titles without an audience (too few TMDB votes) or without any streams (checked against Torrentio's public endpoint, cached; `STREAM_CHECK=off` disables) are left out.
 - Every title is mapped to its IMDb id, so Stremio shows full details from Cinemeta and your stream addons work as usual.
 - Scores come from [MDBList](https://mdblist.com/) (IMDb, Rotten Tomatoes critics, Rotten Tomatoes audience), fetched in batches of 200 and cached for 5 days in `data/ratings.json`. Without an MDBList key, IMDb ratings come from Cinemeta.
